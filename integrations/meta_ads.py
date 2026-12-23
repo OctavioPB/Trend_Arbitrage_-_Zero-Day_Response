@@ -1,7 +1,7 @@
 """Meta Ads audience sync — creates a Custom Audience from topic interests and handles.
 
-Uses the Meta Marketing API to create a CUSTOM audience shell. Marketing teams
-attach interest targeting and lookalike sources to the audience in Ads Manager.
+Uses the Meta Marketing API to create an EMPTY custom audience. It reaches nobody until
+the marketing team adds people to it in Ads Manager.
 
 API reference:
   https://developers.facebook.com/docs/marketing-api/reference/custom-audience/
@@ -19,11 +19,11 @@ import time
 
 import requests
 
+from integrations.api_versions import META_GRAPH_BASE
 from integrations.audience_mapper import AudienceSpec
 
 logger = logging.getLogger(__name__)
 
-_GRAPH_BASE = "https://graph.facebook.com/v18.0"
 _RETRY_DELAYS = (1.0, 2.0, 4.0)
 _MAX_DESCRIPTION_LEN = 100   # Meta API limit
 
@@ -63,7 +63,7 @@ class MetaAudienceSync:
             account_id = f"act_{account_id}"
 
         payload = self._build_payload(golden_record_id, spec)
-        url = f"{_GRAPH_BASE}/{account_id}/customaudiences"
+        url = f"{META_GRAPH_BASE}/{account_id}/customaudiences"
         data = self._post_with_retry(url, payload)
 
         audience_id: str = str(data.get("id", ""))
@@ -106,14 +106,14 @@ class MetaAudienceSync:
             "subtype": "CUSTOM",
             "description": description or f"Trend Arbitrage — {spec.topic_cluster}",
             "customer_file_source": "PARTNER_PROVIDED_ONLY",
-            "access_token": self._access_token,
         }
 
     def _post_with_retry(self, url: str, payload: dict) -> dict:
+        headers = {"Authorization": f"Bearer {self._access_token}"}
         last_exc: Exception | None = None
         for attempt, delay in enumerate(_RETRY_DELAYS):
             try:
-                resp = requests.post(url, data=payload, timeout=15)
+                resp = requests.post(url, data=payload, headers=headers, timeout=15)
             except requests.RequestException as exc:
                 last_exc = exc
                 if attempt < len(_RETRY_DELAYS) - 1:

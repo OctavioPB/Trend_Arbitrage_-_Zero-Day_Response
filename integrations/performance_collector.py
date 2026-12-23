@@ -27,10 +27,10 @@ from datetime import datetime, timedelta, timezone
 
 import requests
 
+from integrations.api_versions import GOOGLE_ADS_BASE, META_GRAPH_BASE
+
 logger = logging.getLogger(__name__)
 
-_API_BASE_GOOGLE = "https://googleads.googleapis.com/v17"
-_GRAPH_BASE_META = "https://graph.facebook.com/v18.0"
 _RETRY_DELAYS = (1.0, 2.0, 4.0)
 
 _GOOGLE_ENABLED = os.environ.get("GOOGLE_ADS_ENABLED", "true").lower() == "true"
@@ -225,7 +225,7 @@ class PerformanceCollector:
             f"AND segments.date BETWEEN '{start_date}' AND '{end_date}'"
         )
 
-        url = f"{_API_BASE_GOOGLE}/customers/{self._gads_customer_id}/googleAds:search"
+        url = f"{GOOGLE_ADS_BASE}/customers/{self._gads_customer_id}/googleAds:search"
         headers = {
             "Authorization": f"Bearer {self._gads_access_token}",
             "developer-token": self._gads_developer_token,
@@ -282,15 +282,16 @@ class PerformanceCollector:
             "until": end_dt.strftime("%Y-%m-%d"),
         }
 
-        url = f"{_GRAPH_BASE_META}/{account_id}/insights"
+        url = f"{META_GRAPH_BASE}/{account_id}/insights"
         params = {
             "fields": "ctr,actions,impressions",
             "time_range": str(time_range).replace("'", '"'),
             "level": "account",
-            "access_token": self._meta_access_token,
         }
 
-        resp = self._get_with_retry(url, params)
+        # In the header, because request errors include the URL and end up in the logs.
+        headers = {"Authorization": f"Bearer {self._meta_access_token}"}
+        resp = self._get_with_retry(url, params, headers)
         entries = (resp.get("data") or [])
 
         if not entries:
@@ -340,11 +341,11 @@ class PerformanceCollector:
             raise last_exc
         return {}
 
-    def _get_with_retry(self, url: str, params: dict) -> dict:
+    def _get_with_retry(self, url: str, params: dict, headers: dict) -> dict:
         last_exc: Exception | None = None
         for attempt, delay in enumerate(_RETRY_DELAYS):
             try:
-                resp = requests.get(url, params=params, timeout=15)
+                resp = requests.get(url, params=params, headers=headers, timeout=15)
             except requests.RequestException as exc:
                 last_exc = exc
                 if attempt < len(_RETRY_DELAYS) - 1:

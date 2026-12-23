@@ -7,7 +7,7 @@ a clear message so the engine can continue to subsequent steps.
 Uses the same GOOGLE_ADS_* credentials established in F5.
 
 API reference:
-  https://developers.google.com/google-ads/api/rest/reference/rest/v17/customers.campaignCriteria/mutate
+  https://developers.google.com/google-ads/api/rest/reference/rest/v26/customers.campaignBidModifiers/mutate
 
 In dry_run mode: returns the intended modifier payload without calling the API.
 """
@@ -20,9 +20,10 @@ import time
 
 import requests
 
+from integrations.api_versions import GOOGLE_ADS_BASE
+
 logger = logging.getLogger(__name__)
 
-_API_BASE = "https://googleads.googleapis.com/v17"
 _RETRY_DELAYS = (1.0, 2.0, 4.0)
 _DEFAULT_BID_INCREASE_PCT = 15
 _DEFAULT_MAX_CPC_LIMIT = 5.00
@@ -137,7 +138,7 @@ def _apply_bid_modifier(
     access_token: str,
 ) -> str:
     """POST a campaign criterion bid modifier to Google Ads. Returns resourceName."""
-    url = f"{_API_BASE}/customers/{customer_id}/campaignBidModifiers:mutate"
+    url = f"{GOOGLE_ADS_BASE}/customers/{customer_id}/campaignBidModifiers:mutate"
     headers = {
         "Authorization": f"Bearer {access_token}",
         "developer-token": developer_token,
