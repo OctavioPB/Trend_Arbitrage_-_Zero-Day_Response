@@ -14,6 +14,8 @@ import os
 
 import requests
 
+from playbooks.actions._errors import describe
+
 logger = logging.getLogger(__name__)
 
 _TIMEOUT = 10  # seconds
@@ -33,7 +35,7 @@ def execute(config: dict, golden_record: dict, dry_run: bool = False) -> dict:
             "type": "content_brief",
             "success": True,
             "dry_run": True,
-            "detail": f"DRY RUN — would POST content brief to {webhook_url or '[CONTENT_BRIEF_WEBHOOK_URL not set]'}",
+            "detail": f"DRY RUN — would POST content brief to {'CONTENT_BRIEF_WEBHOOK_URL' if webhook_url else '[CONTENT_BRIEF_WEBHOOK_URL not set]'}",
             "payload": payload,
         }
 
@@ -62,13 +64,13 @@ def execute(config: dict, golden_record: dict, dry_run: bool = False) -> dict:
             "detail": f"Content brief delivered (HTTP {resp.status_code})",
         }
     except requests.RequestException as exc:
-        logger.error("Content brief failed: %s", exc)
+        logger.error("Content brief failed: %s", describe(exc))
         return {
             "type": "content_brief",
             "success": False,
             "dry_run": False,
             "detail": "Content brief delivery failed",
-            "error": str(exc)[:200],
+            "error": describe(exc),
         }
 
 

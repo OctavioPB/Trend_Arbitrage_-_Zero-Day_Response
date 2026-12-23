@@ -33,10 +33,26 @@ logger = logging.getLogger(__name__)
 
 # ── Configuration ─────────────────────────────────────────────────────────────
 
-SECRET_KEY: str = os.environ.get(
-    "API_SECRET_KEY",
-    "insecure-dev-secret-change-me-in-production",
-)
+_MIN_SECRET_LENGTH = 32
+
+
+def _load_secret_key() -> str:
+    """Return API_SECRET_KEY, or a random key when it is missing, short or a placeholder.
+
+    A known fallback would let anyone sign their own admin token.
+    """
+    key = os.environ.get("API_SECRET_KEY", "").strip()
+    if len(key) >= _MIN_SECRET_LENGTH and not key.startswith(("REPLACE", "insecure")):
+        return key
+    logger.warning(
+        "API_SECRET_KEY is missing, a placeholder, or shorter than %d characters. Using a "
+        "random key: everyone is signed out whenever the API restarts.",
+        _MIN_SECRET_LENGTH,
+    )
+    return secrets.token_hex(32)
+
+
+SECRET_KEY: str = _load_secret_key()
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES: int = int(
     os.environ.get("ACCESS_TOKEN_EXPIRE_MINUTES", "30")
@@ -51,8 +67,17 @@ _KEY_PREFIX_LEN = 12  # chars stored in api_keys.key_prefix for index lookup
 SCOPES: dict[str, str] = {
     "read:signals": "Read /signals, /mpi, /history endpoints",
     "read:segments": "Read /segments and /alerts endpoints",
-    "write:alerts": "Create and delete alert rules",
+    "write:alerts": "Change alert rules, clusters and labels, and load demo data",
+    "admin": "Manage API keys and delete all signals and Golden Records",
 }
+# Demo visitors may look around and load demo data. They must not be able to create an API
+# key, which would outlive the demo, or delete everything.
+DEMO_SCOPES: list[str] = [scope for scope in SCOPES if scope != "admin"]
+
+
+def demo_login_enabled() -> bool:
+    return os.environ.get("DEMO_LOGIN_ENABLED", "false").strip().lower() == "true"
+
 
 # ── JWT helpers ───────────────────────────────────────────────────────────────
 

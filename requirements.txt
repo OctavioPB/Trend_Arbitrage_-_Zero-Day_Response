@@ -2,7 +2,7 @@
 # Install with: pip install -r requirements.txt
 
 anthropic>=0.40.0
-kafka-python>=2.0.2
+kafka-python>=2.1.0,<3
 praw>=7.7.0
 tweepy>=4.14.0
 playwright>=1.44.0

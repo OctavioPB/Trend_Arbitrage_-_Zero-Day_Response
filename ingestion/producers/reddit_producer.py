@@ -10,6 +10,7 @@ import praw.models
 from praw.exceptions import PRAWException, RedditAPIException
 
 from ingestion.config.kafka_config import TOPIC_RAW, create_producer, publish_with_retry
+from ingestion.dedup import SeenURLCache
 from ingestion.models import RawEvent, make_event_id
 
 logger = logging.getLogger(__name__)
@@ -40,6 +41,7 @@ class RedditProducer:
             user_agent=user_agent,
         )
         self._producer = create_producer()
+        self._seen = SeenURLCache(prefix="reddit")
         logger.info(
             "RedditProducer ready — subreddits=%s interval=%ds",
             self._subreddits,
@@ -64,6 +66,9 @@ class RedditProducer:
     def _poll_subreddit(self, subreddit_name: str) -> None:
         subreddit = self._reddit.subreddit(subreddit_name)
         for post in subreddit.new(limit=_POSTS_PER_POLL):
+            # Every poll returns the newest posts again, so skip those already published.
+            if self._seen.is_seen(post.id):
+                continue
             event = self._build_event(post, subreddit_name)
             publish_with_retry(
                 self._producer,
@@ -71,6 +76,7 @@ class RedditProducer:
                 event.to_kafka_payload(),
                 key=event.event_id,
             )
+            self._seen.mark_seen(post.id)
 
     def _build_event(self, post: praw.models.Submission, subreddit_name: str) -> RawEvent:
         body = (post.selftext or "").strip()
