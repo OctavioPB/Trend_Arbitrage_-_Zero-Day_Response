@@ -124,7 +124,7 @@ class TestMpiEndpoint:
     def test_cell_score_between_zero_and_one(self, seeded_signals) -> None:
         data = _client.get("/mpi").json()
         for cell in data["cells"]:
-            assert 0.0 <= cell["score"] <= 1.0, f"score out of range: {cell['score']}"
+            assert cell["score"] is None or 0.0 <= cell["score"] <= 1.0, f"score out of range: {cell['score']}"
 
     def test_window_minutes_propagated(self, seeded_signals) -> None:
         data = _client.get("/mpi?window_minutes=30").json()
@@ -204,7 +204,7 @@ class TestWebSocketHeatmap:
             assert "time_bucket" in cell
             assert "score" in cell
             assert "signal_count" in cell
-            assert 0.0 <= cell["score"] <= 1.0
+            assert cell["score"] is None or 0.0 <= cell["score"] <= 1.0
 
     def test_disconnect_does_not_crash_server(self, seeded_signals) -> None:
         """Server must remain up after a client disconnects."""

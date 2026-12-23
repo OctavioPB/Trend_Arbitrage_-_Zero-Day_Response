@@ -10,7 +10,7 @@ import pytest
 from etl.tagging import normalize_tag, primary_topic
 from evaluation.synthetic import cusum_detector, evaluate, mpi_detector
 from predictive.baseline import History, hour_index
-from predictive.detection import evaluate_snapshot
+from predictive.detection import evaluate_snapshot, mpi_grid
 from predictive.evidence import direction_score, summarize
 from predictive.surge_detector import DetectorConfig, cusum, surge_probability
 
@@ -170,3 +170,55 @@ class TestEvidence:
     def test_deleted_authors_are_not_independent(self) -> None:
         s = [_signal(1, i, author="[deleted]") for i in range(5)]
         assert summarize(s)["independent_authors"] == 0
+
+
+# ── heat map ──────────────────────────────────────────────────────────────────
+
+
+def _grid_signal(minutes_ago: float, topic: str = "ev", **extra) -> dict:
+    return {
+        "event_time": NOW - timedelta(minutes=minutes_ago),
+        "topic_cluster": topic,
+        "category": "opportunity",
+        "sentiment": "positive",
+        "source": "reddit",
+        **extra,
+    }
+
+
+def _grid(signals: list[dict]) -> list[dict]:
+    return mpi_grid(signals, NOW, lambda _t: 10.0)
+
+
+def test_current_heat_map_cell_is_the_score_that_decides() -> None:
+    signals = [_grid_signal(m) for m in (2, 4, 9, 17, 22, 41, 58)]
+    decision = evaluate_snapshot(signals, History(), NOW, CFG, lambda _t: 10.0)[0]
+    assert _grid(signals)[-1]["score"] == decision["mpi_score"]
+
+
+def test_heat_map_does_not_score_topics_with_too_few_signals() -> None:
+    cells = _grid([_grid_signal(2)])
+    assert {c["score"] for c in cells} == {None}
+    assert sum(c["signal_count"] for c in cells) == 1
+
+
+def test_heat_map_score_does_not_depend_on_other_topics() -> None:
+    quiet = [_grid_signal(m, "quiet") for m in (3, 20, 40)]
+    busy = [_grid_signal(m / 2, "busy") for m in range(100)]
+    alone = _grid(quiet)
+    assert [c for c in _grid(quiet + busy) if c["topic_cluster"] == "quiet"] == alone
+
+
+def test_heat_map_counts_each_signal_once_and_skips_copies() -> None:
+    signals = [_grid_signal(m) for m in (1, 5, 10, 30, 59, 70)]
+    signals.append(_grid_signal(6, duplicate_of="x"))
+    cells = _grid(signals)
+    assert sum(c["signal_count"] for c in cells) == 5  # the 70-minute one is off screen
+    assert len({c["time_bucket"] for c in cells}) == len(cells)
+
+
+def test_past_heat_map_cells_ignore_later_signals() -> None:
+    old = [_grid_signal(m) for m in (45, 47, 50)]
+    slot = _grid(old)[3]
+    later = _grid(old + [_grid_signal(1) for _ in range(20)])[3]
+    assert later == slot

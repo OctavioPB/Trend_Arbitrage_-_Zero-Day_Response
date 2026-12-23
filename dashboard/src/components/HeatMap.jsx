@@ -49,26 +49,21 @@ export function HeatMap({ cells = [], topic_clusters = [], time_buckets = [] }) 
   // Build lookup: cluster → bucket_iso → { score, signal_count }
   const lookup = useMemo(() => {
     const map = {};
-    cells.forEach(({ topic_cluster, time_bucket, score, signal_count }) => {
+    cells.forEach(({ topic_cluster, time_bucket, score, signal_count, velocity_score }) => {
       if (!map[topic_cluster]) map[topic_cluster] = {};
-      map[topic_cluster][time_bucket] = { score, signal_count };
+      map[topic_cluster][time_bucket] = { score, signal_count, velocity_score };
     });
     return map;
   }, [cells]);
 
-  // Velocity per cluster: compare latest bucket count vs previous bucket count.
-  // Returns a value in [0, 1] where 1 = doubling or more of signal volume.
+  // Velocity per cluster: the MPI component (last 15 min vs the 15 before), in [0, 1].
+  // Topics without a score do not pulse.
   const clusterVelocity = useMemo(() => {
-    if (time_buckets.length < 2) return {};
     const latestBucket = time_buckets[time_buckets.length - 1];
-    const prevBucket = time_buckets[time_buckets.length - 2];
     const vel = {};
     topic_clusters.forEach((cluster) => {
-      const latest = lookup[cluster]?.[latestBucket]?.signal_count ?? 0;
-      const prev = lookup[cluster]?.[prevBucket]?.signal_count ?? 0;
-      vel[cluster] = prev > 0
-        ? Math.min(Math.max((latest - prev) / prev, 0), 1)
-        : (latest > 0 ? 1 : 0);
+      const latest = lookup[cluster]?.[latestBucket];
+      vel[cluster] = latest?.score != null ? latest.velocity_score ?? 0 : 0;
     });
     return vel;
   }, [lookup, topic_clusters, time_buckets]);
@@ -116,13 +111,13 @@ export function HeatMap({ cells = [], topic_clusters = [], time_buckets = [] }) 
                         key={tb}
                         title={
                           cell
-                            ? `${cluster} · ${formatBucket(tb)} · score ${cell.score.toFixed(3)} · ${cell.signal_count} signals${pulsing ? ` · ↑ ${(vel * 100).toFixed(0)}% velocity` : ''}`
+                            ? `${cluster} · ${formatBucket(tb)} · ${cell.score != null ? `MPI ${cell.score.toFixed(3)}` : 'too few signals to score'} · ${cell.signal_count} signals${pulsing ? ` · ↑ ${(vel * 100).toFixed(0)}% velocity` : ''}`
                             : 'No data'
                         }
                         style={{
                           ...styles.cell,
-                          backgroundColor: cell ? scoreToRgb(cell.score) : '#E8EDF2',
-                          opacity: cell ? 1 : 0.35,
+                          backgroundColor: cell?.score != null ? scoreToRgb(cell.score) : '#8A94A3',
+                          opacity: cell?.score != null ? 1 : cell?.signal_count ? 0.75 : 0.2,
                           '--pulse-scale': pulseScale,
                           animation: pulsing
                             ? `heat-pulse ${pulseDuration} ease-in-out infinite`

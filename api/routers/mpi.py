@@ -3,13 +3,12 @@
 import logging
 from datetime import datetime, timezone
 
-import psycopg2.extras
 from fastapi import APIRouter, Depends, Query
 
 from api.auth import require_scope
 from api.db import get_conn
 from api.schemas.models import MPICell, MPIGridResponse
-from predictive.detection import CLUSTER_SQL, EVENT_TIME_SQL
+from predictive.detection import load_mpi_grid
 
 logger = logging.getLogger(__name__)
 
@@ -63,59 +62,7 @@ def build_mpi_grid_dict(window_minutes: int = 60) -> dict:
 # ── private ───────────────────────────────────────────────────────────────────
 
 
-_MPI_GRID_SQL = f"""
-    SELECT
-        primary_topic,
-        date_trunc('minute', event_time)
-            - ((EXTRACT(MINUTE FROM event_time)::int %% 5) * INTERVAL '1 minute')
-                                                           AS time_bucket,
-        COUNT(*)                                           AS signal_count,
-        COALESCE(
-            SUM(CASE WHEN sentiment = 'positive' THEN 1.0 ELSE 0.0 END)
-                / NULLIF(COUNT(*), 0),
-            0.0
-        )                                                  AS sentiment_ratio
-    FROM (
-        SELECT {CLUSTER_SQL} AS primary_topic, {EVENT_TIME_SQL} AS event_time, sentiment
-        FROM enriched_signals
-        WHERE collected_at >= NOW() - (%(window)s * INTERVAL '1 minute')
-          AND category IN ('opportunity', 'threat')
-          AND duplicate_of IS NULL
-    ) s
-    WHERE primary_topic IS NOT NULL
-      AND event_time >= NOW() - (%(window)s * INTERVAL '1 minute')
-    GROUP BY primary_topic, time_bucket
-    ORDER BY time_bucket ASC, primary_topic ASC
-"""
-
-
 def _build_mpi_grid(window_minutes: int, now: datetime) -> list[MPICell]:
-    """Fetch signal aggregates from DB and compute per-cell heat map scores."""
+    """The same MPI that detection compares with the threshold, slot by slot."""
     with get_conn() as conn:
-        with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-            cur.execute(_MPI_GRID_SQL, {"window": window_minutes})
-            rows = [dict(r) for r in cur.fetchall()]
-
-    if not rows:
-        return []
-
-    # Normalize by max count across all cells so relative intensity makes sense
-    max_count = max(int(r["signal_count"]) for r in rows)
-
-    cells: list[MPICell] = []
-    for row in rows:
-        count = int(row["signal_count"])
-        sentiment_ratio = float(row["sentiment_ratio"])
-        volume_factor = count / max(max_count, 1)
-        score = min(volume_factor * 0.7 + sentiment_ratio * 0.3, 1.0)
-
-        cells.append(
-            MPICell(
-                topic_cluster=row["primary_topic"],
-                time_bucket=row["time_bucket"],
-                score=round(score, 3),
-                signal_count=count,
-                sentiment_score=round(sentiment_ratio, 3),
-            )
-        )
-    return cells
+        return [MPICell(**cell) for cell in load_mpi_grid(conn, now, window_minutes)]

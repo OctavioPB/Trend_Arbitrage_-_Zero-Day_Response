@@ -114,7 +114,7 @@ Bid changes also need: mostly opportunity signals, enough independent authors, m
 
 ### Layer 4 — Visualization & Integrations
 
-- **React dashboard** — heat map (X = cluster, Y = 5-min time bucket, colour = MPI); WebSocket push every 60 s; plus the Arbitrage Gap chart and a Review page for labeling signals
+- **React dashboard** — heat map (X = cluster, Y = 5-min time bucket, colour = the MPI that detection uses, gray when a topic has fewer than 3 signals in the window); WebSocket push every 60 s; plus the Arbitrage Gap chart and a Review page for labeling signals
 - **Ad platform sync** — Google Ads custom audiences + Meta custom audiences created automatically on Golden Record trigger (F5)
 - **Automated playbooks** — configurable action chains (bid adjustment, content brief webhook, Slack alert) per topic cluster (F6)
 - **Performance feedback loop** — CTR/conversions collected 24 h after audience sync; calibration proposals generated weekly; human-approved threshold and weight updates (F7)

@@ -26,7 +26,7 @@ from etl.tagging import UNTAGGED, primary_topic
 from predictive.baseline import History, baseline_period, hour_index
 from predictive.evidence import summarize
 from predictive.mpi_archiver import get_baseline
-from predictive.mpi_calculator import calculate_mpi, load_source_weights, load_weights
+from predictive.mpi_calculator import MPIResult, calculate_mpi, load_source_weights, load_weights
 from predictive.surge_detector import (
     VERSION,
     DetectorConfig,
@@ -121,14 +121,8 @@ def evaluate_snapshot(
             "history_hours": base.history_hours,
         }
 
-        mpi = calculate_mpi(
-            [{**s, "collected_at": s["event_time"]} for s in originals],
-            topic_cluster=topic,
-            baseline_avg_signals=mpi_baseline(topic),
-            window_minutes=window_minutes,
-            now=now,
-            weights=weights,
-            source_weights=source_weights,
+        mpi = _mpi(
+            originals, topic, mpi_baseline(topic), window_minutes, now, weights, source_weights
         ).model_dump(mode="json")
         mpi_alert = mpi["mpi_score"] >= threshold
         results.append(
@@ -144,6 +138,77 @@ def evaluate_snapshot(
             }
         )
     return results
+
+
+def mpi_grid(
+    signals: list[dict],
+    now: datetime,
+    mpi_baseline: Callable[[str], float],
+    display_minutes: int = 60,
+    window_minutes: int = 60,
+) -> list[dict]:
+    """MPI of every topic at the end of each 5-minute slot, for the heat map.
+
+    The current slot is evaluated at now, so its score is the one evaluate_snapshot()
+    compares with the threshold. A score is None when the window holds fewer than
+    MIN_SIGNALS_FOR_CLUSTER signals, because detection does not evaluate it either.
+
+    Args:
+        signals: As in evaluate_snapshot(), covering display_minutes + window_minutes.
+    """
+    weights, source_weights = load_weights(), load_source_weights()
+    slot = timedelta(minutes=5)
+    display_start = now - timedelta(minutes=display_minutes)
+    first = display_start.replace(
+        minute=display_start.minute - display_start.minute % 5, second=0, microsecond=0
+    )
+    grouped: dict[str, list[dict]] = defaultdict(list)
+    for s in signals:
+        key = primary_topic(s)
+        if key != UNTAGGED and not s.get("duplicate_of") and s["event_time"] <= now:
+            grouped[key].append(s)
+
+    cells = []
+    for topic, items in sorted(grouped.items()):
+        if not any(s["event_time"] >= display_start for s in items):
+            continue
+        baseline = mpi_baseline(topic)
+        bucket = first
+        while bucket <= now:
+            at = min(bucket + slot, now)
+            window_start = at - timedelta(minutes=window_minutes)
+            window = [s for s in items if window_start <= s["event_time"] <= at]
+            count = sum(
+                max(bucket, display_start) <= s["event_time"] < bucket + slot for s in items
+            )
+            if window:
+                mpi = _mpi(window, topic, baseline, window_minutes, at, weights, source_weights)
+                enough = len(window) >= MIN_SIGNALS_FOR_CLUSTER
+                cells.append(
+                    {
+                        "topic_cluster": topic,
+                        "time_bucket": bucket,
+                        "score": mpi.mpi_score if enough else None,
+                        "signal_count": count,
+                        "velocity_score": mpi.velocity_score,
+                        "sentiment_score": mpi.sentiment_score,
+                    }
+                )
+            bucket += slot
+    return cells
+
+
+def load_mpi_grid(conn, now: datetime, display_minutes: int = 60) -> list[dict]:
+    """Build the heat map from the database with the window that detection uses."""
+    window = int(os.environ.get("SIGNAL_WINDOW_MINUTES", "60"))
+    start = now - timedelta(minutes=display_minutes + window + 5)
+    return mpi_grid(
+        _load_signals(conn, now, start),
+        now,
+        mpi_baseline=lambda topic: get_baseline(conn, topic, window),
+        display_minutes=display_minutes,
+        window_minutes=window,
+    )
 
 
 def evaluate_clusters(
@@ -164,7 +229,7 @@ def evaluate_clusters(
         return []
     try:
         with conn:
-            signals = _load_signals(conn, now, config)
+            signals = _load_signals(conn, now, now - timedelta(hours=config.lookback_hours))
             if not signals:
                 logger.info("No signals in the last %d hours", config.lookback_hours)
                 return []
@@ -197,7 +262,28 @@ def evaluate_clusters(
 # ── private ───────────────────────────────────────────────────────────────────
 
 
-def _load_signals(conn, now: datetime, config: DetectorConfig) -> list[dict]:
+def _mpi(
+    signals: list[dict],
+    topic: str,
+    baseline: float,
+    window_minutes: int,
+    now: datetime,
+    weights: dict[str, float],
+    source_weights: dict[str, float],
+) -> MPIResult:
+    """The MPI at time now, measured on event time. Used to decide and to draw."""
+    return calculate_mpi(
+        [{**s, "collected_at": s["event_time"]} for s in signals],
+        topic_cluster=topic,
+        baseline_avg_signals=baseline,
+        window_minutes=window_minutes,
+        now=now,
+        weights=weights,
+        source_weights=source_weights,
+    )
+
+
+def _load_signals(conn, now: datetime, start: datetime) -> list[dict]:
     sql = f"""
         SELECT * FROM (
             SELECT event_id::text, source, author, category, sentiment, sentiment_target,
@@ -212,7 +298,6 @@ def _load_signals(conn, now: datetime, config: DetectorConfig) -> list[dict]:
         WHERE event_time > %(start)s
         ORDER BY event_time
     """
-    start = now - timedelta(hours=config.lookback_hours)
     with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
         cur.execute(sql, {"start": start, "now": now})
         return [dict(r) for r in cur.fetchall()]

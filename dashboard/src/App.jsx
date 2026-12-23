@@ -123,7 +123,7 @@ export default function App() {
   const kpis = useMemo(() => {
     const cells = heatmapData?.cells ?? [];
     const totalSignals = cells.reduce((s, c) => s + c.signal_count, 0);
-    const topMpi = cells.length ? Math.max(...cells.map((c) => c.score)) : 0;
+    const topMpi = Math.max(0, ...cells.map((c) => c.score ?? 0));
     const activeClusters = heatmapData?.topic_clusters?.length ?? 0;
     return { totalSignals, topMpi, activeClusters, activeSegments: segments.length };
   }, [heatmapData, segments]);
@@ -133,11 +133,12 @@ export default function App() {
     const cells = heatmapData?.cells ?? [];
     const map = {};
     cells.forEach(({ topic_cluster, score, signal_count }) => {
-      if (!map[topic_cluster] || score > map[topic_cluster].score) {
-        map[topic_cluster] = { score, signal_count };
-      }
+      const entry = (map[topic_cluster] ??= { score: null, signal_count: 0 });
+      entry.signal_count += signal_count;
+      if (score != null && score > (entry.score ?? -1)) entry.score = score;
     });
     return Object.entries(map)
+      .filter(([, { score }]) => score != null)
       .map(([cluster, { score, signal_count }]) => ({ cluster, score, signal_count }))
       .sort((a, b) => b.score - a.score)
       .slice(0, 6);
@@ -307,7 +308,7 @@ export default function App() {
               <div style={s.eyebrowLine} />
               Signal Intensity Map
             </div>
-            <p style={s.sectionDesc}>MPI heat grid — 5-minute resolution, last 60 minutes.</p>
+            <p style={s.sectionDesc}>MPI every 5 minutes, last 60 minutes. The number is the signals in that slot; gray means too few signals to score.</p>
           </div>
 
           <div style={s.card}>
