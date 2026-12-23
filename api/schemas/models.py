@@ -34,12 +34,16 @@ class SignalListResponse(BaseModel):
 
 
 class MPICell(BaseModel):
-    """One cell in the heat map: a (topic_cluster, time_bucket) pair."""
+    """One cell in the heat map: the MPI of a topic at the end of a 5-minute slot.
+
+    score is null when the topic had too few signals for detection to evaluate it.
+    """
 
     topic_cluster: str
     time_bucket: datetime
-    score: float = Field(ge=0.0, le=1.0)
-    signal_count: int
+    score: float | None = Field(default=None, ge=0.0, le=1.0)
+    signal_count: int  # signals published within the slot
+    velocity_score: float = Field(default=0.0, ge=0.0, le=1.0)
     sentiment_score: float = Field(ge=0.0, le=1.0)
 
 

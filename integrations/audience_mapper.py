@@ -23,13 +23,16 @@ _MAPPING_PATH_ENV = "AUDIENCE_MAPPING_PATH"
 
 @dataclass
 class AudienceSpec:
-    """Platform-neutral audience definition derived from a Golden Record."""
+    """Platform-neutral audience definition derived from a Golden Record.
+
+    Account names of post authors are personal data and must not be added here: this
+    object is sent to ad platforms.
+    """
 
     topic_cluster: str
     keywords: list[str] = field(default_factory=list)      # Google Ads keyword targets
     interests: list[str] = field(default_factory=list)     # Meta interest targets
     subreddits: list[str] = field(default_factory=list)    # from audience_proxy
-    handles: list[str] = field(default_factory=list)       # from audience_proxy
 
 
 def load_mapping() -> dict:
@@ -73,14 +76,12 @@ def map_audience(
     interests = _dedupe_preserve_order(base_interests + proxy_topics)
 
     subreddits: list[str] = list(audience_proxy.get("subreddits") or [])
-    handles: list[str] = list(audience_proxy.get("handles") or [])
 
     return AudienceSpec(
         topic_cluster=topic_cluster,
         keywords=keywords[:50],    # platform caps
         interests=interests[:25],
         subreddits=subreddits,
-        handles=handles,
     )
 
 
