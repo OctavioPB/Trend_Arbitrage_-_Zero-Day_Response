@@ -15,9 +15,14 @@ os.environ.setdefault(
     "postgresql://trend:trend@localhost:5432/trend_arbitrage",
 )
 
+from api.auth import SCOPES, create_access_token  # noqa: E402
 from api.main import app  # noqa: E402 — must import after env var is set
 
-_client = TestClient(app, raise_server_exceptions=False)
+_TOKEN = create_access_token("api-test", list(SCOPES))
+_client = TestClient(
+    app, raise_server_exceptions=False, headers={"Authorization": f"Bearer {_TOKEN}"}
+)
+_WS_URL = f"/ws/heatmap?token={_TOKEN}"
 
 
 # ── /health ───────────────────────────────────────────────────────────────────
@@ -168,9 +173,9 @@ class TestSegmentsEndpoint:
         from datetime import timezone
 
         data = _client.get("/segments").json()
-        now_iso = datetime.now(tz=timezone.utc).isoformat()
+        now = datetime.now(tz=timezone.utc)
         for rec in data["records"]:
-            assert rec["expires_at"] > now_iso, (
+            assert datetime.fromisoformat(rec["expires_at"]) > now, (
                 f"Expired record returned: {rec['id']} expires_at={rec['expires_at']}"
             )
 
@@ -185,14 +190,14 @@ class TestSegmentsEndpoint:
 
 class TestWebSocketHeatmap:
     def test_connects_and_receives_initial_push(self, seeded_signals) -> None:
-        with _client.websocket_connect("/ws/heatmap") as ws:
+        with _client.websocket_connect(_WS_URL) as ws:
             data = ws.receive_json()
             assert "cells" in data
             assert "computed_at" in data
             assert "topic_clusters" in data
 
     def test_cells_have_correct_schema(self, seeded_signals) -> None:
-        with _client.websocket_connect("/ws/heatmap") as ws:
+        with _client.websocket_connect(_WS_URL) as ws:
             data = ws.receive_json()
         for cell in data["cells"]:
             assert "topic_cluster" in cell
@@ -203,7 +208,7 @@ class TestWebSocketHeatmap:
 
     def test_disconnect_does_not_crash_server(self, seeded_signals) -> None:
         """Server must remain up after a client disconnects."""
-        with _client.websocket_connect("/ws/heatmap") as ws:
+        with _client.websocket_connect(_WS_URL) as ws:
             ws.receive_json()
             # Disconnect without sending close frame — simulates abrupt disconnection
 
@@ -212,7 +217,7 @@ class TestWebSocketHeatmap:
         assert response.status_code == 200
 
     def test_response_does_not_expose_secrets(self, seeded_signals) -> None:
-        with _client.websocket_connect("/ws/heatmap") as ws:
+        with _client.websocket_connect(_WS_URL) as ws:
             data = ws.receive_json()
         body = str(data)
         assert "postgresql://" not in body
@@ -247,3 +252,120 @@ class TestErrorHandling:
 
 
 from datetime import datetime  # noqa: E402 — needed for test_only_active_records_returned
+
+
+# ── failed classifications, records, gap and review ──────────────────────────
+
+
+@pytest.fixture
+def extra_rows(db_conn):
+    """One failed, one low-confidence and one confident-sample signal, plus a topic's state."""
+    import uuid
+
+    topic = f"api-{uuid.uuid4().hex[:8]}"
+    ids = {"failed": str(uuid.uuid4()), "low": str(uuid.uuid4())}
+    insert = """
+        INSERT INTO enriched_signals (event_id, source, collected_at, raw_text, url, category,
+                                      confidence, classification_status, classifier_model)
+        VALUES (%s, 'reddit', NOW(), 'some text', '', %s, %s, %s, 'fake')
+    """
+    with db_conn.cursor() as cur:
+        cur.execute(insert, (ids["failed"], None, None, "failed"))
+        cur.execute(insert, (ids["low"], "opportunity", 0.4, "ok"))
+        # A confident signal enters the queue only when its id falls in the random sample.
+        while "sample" not in ids:
+            candidate = str(uuid.uuid4())
+            cur.execute("SELECT ('x' || substr(md5(%s), 1, 6))::bit(24)::int %% 20", (candidate,))
+            if cur.fetchone()[0] == 0:
+                ids["sample"] = candidate
+        cur.execute(insert, (ids["sample"], "threat", 0.99, "ok"))
+        for name in (topic, topic + "-unmeasured"):
+            cur.execute(
+                """
+                INSERT INTO detector_decisions (decided_at, bucket, topic_cluster, detector,
+                    detector_version, score, threshold, alerted, active, details)
+                VALUES (NOW(), NOW(), %s, 'cusum', 't', 6, 5, TRUE, FALSE,
+                        '{"surge": {"probability": 0.8}}')
+                """,
+                (name,),
+            )
+        cur.execute(
+            "INSERT INTO saturation_snapshots (topic_cluster, source, saturation, details) "
+            "VALUES (%s, 'gdelt', 0.25, '{}')",
+            (topic,),
+        )
+        for status in ("verified", "rejected"):
+            cur.execute(
+                "INSERT INTO golden_records (topic_cluster, mpi_score, expires_at, "
+                "verification_status, evidence) "
+                "VALUES (%s, 0.9, NOW() + INTERVAL '1 hour', %s, '{\"direction\": 1}')",
+                (topic, status),
+            )
+    db_conn.commit()
+    yield topic, ids
+    db_conn.rollback()
+    with db_conn.cursor() as cur:
+        cur.execute(
+            "DELETE FROM enriched_signals WHERE event_id = ANY(%s::uuid[])", (list(ids.values()),)
+        )
+        for table in ("detector_decisions", "saturation_snapshots", "golden_records"):
+            cur.execute(f"DELETE FROM {table} WHERE topic_cluster LIKE %s", (topic + "%",))
+    db_conn.commit()
+
+
+def test_failed_classification_is_not_reported_as_noise(extra_rows) -> None:
+    _, ids = extra_rows
+    signals = _client.get("/signals?page_size=500").json()["signals"]
+    row = next(s for s in signals if s["event_id"] == ids["failed"])
+    assert row["category"] is None
+    assert row["classification_status"] == "failed"
+
+
+def test_rejected_records_are_hidden_unless_requested(extra_rows) -> None:
+    topic, _ = extra_rows
+
+    def statuses(url: str) -> set[str]:
+        records = _client.get(url).json()["records"]
+        return {r["verification_status"] for r in records if r["topic_cluster"] == topic}
+
+    assert statuses("/segments") == {"verified"}
+    assert statuses("/segments?include_rejected=true") == {"verified", "rejected"}
+
+
+def test_gap_reports_unknown_saturation_as_unknown(extra_rows) -> None:
+    topic, _ = extra_rows
+    items = {i["topic_cluster"]: i for i in _client.get("/gap").json()["items"]}
+    assert items[topic]["gap"] == pytest.approx(0.6)
+    assert items[topic]["unknown"] == ["relevance"]
+    assert items[topic + "-unmeasured"]["gap"] is None
+    assert "saturation" in items[topic + "-unmeasured"]["unknown"]
+
+
+def test_review_flow(extra_rows, db_conn) -> None:
+    _, ids = extra_rows
+    queue = {i["event_id"]: i for i in _client.get("/review?limit=100").json()["items"]}
+    assert ids["failed"] not in queue
+    assert ids["low"] in queue
+    sample = queue[ids["sample"]]
+    assert sample["blind"] is True
+    assert sample["suggested_category"] is None and sample["confidence"] is None
+
+    result = _client.post(f"/review/{ids['sample']}", json={"category": "opportunity"})
+    assert result.json() == {
+        "category": "opportunity",
+        "suggested_category": "threat",
+        "agreed": False,
+    }
+    again = _client.post(f"/review/{ids['sample']}", json={"category": "threat"})
+    assert again.status_code == 404
+    remaining = {i["event_id"] for i in _client.get("/review?limit=100").json()["items"]}
+    assert ids["sample"] not in remaining
+    db_conn.rollback()
+    with db_conn.cursor() as cur:
+        cur.execute("SELECT blind FROM signal_labels WHERE event_id = %s", (ids["sample"],))
+        assert cur.fetchone() == (True,)
+
+
+@pytest.mark.parametrize("path", ["/gap", "/review", "/signals", "/segments"])
+def test_endpoints_require_a_token(path) -> None:
+    assert TestClient(app).get(path).status_code == 401

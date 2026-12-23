@@ -14,11 +14,12 @@ class SignalResponse(BaseModel):
     source: str
     collected_at: datetime
     enriched_at: datetime | None = None
-    category: str
-    confidence: float
+    category: str | None  # None until classified
+    confidence: float | None
+    classification_status: str = "ok"
     topic_tags: list[str] = Field(default_factory=list)
-    sentiment: str
-    urgency: str
+    sentiment: str | None
+    urgency: str | None
     engagement_score: float
     url: str = ""
     reasoning: str = ""
@@ -59,6 +60,9 @@ class GoldenRecordResponse(BaseModel):
     audience_proxy: dict[str, Any] = Field(default_factory=dict)
     recommended_action: str = ""
     expires_at: datetime
+    display_name: str | None = None
+    verification_status: str = "unverified"
+    evidence: dict[str, Any] = Field(default_factory=dict)
 
     @computed_field  # type: ignore[misc]
     @property

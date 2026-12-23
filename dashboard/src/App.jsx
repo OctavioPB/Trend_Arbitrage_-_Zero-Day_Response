@@ -2,17 +2,19 @@ import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { HeatMap } from './components/HeatMap';
 import { TrendCard } from './components/TrendCard';
 import { MpiGauge } from './components/MpiGauge';
+import { GapChart } from './components/GapChart';
 import { PerformancePanel } from './components/PerformancePanel';
 import LoginPage from './pages/LoginPage';
 import DemoPage from './pages/DemoPage';
 import InfoPage from './pages/InfoPage';
 import PersonalizePage from './pages/PersonalizePage';
+import ReviewPage from './pages/ReviewPage';
 
 export default function App() {
   const [authToken, setAuthToken] = useState(
     () => sessionStorage.getItem('ta_token') || null
   );
-  const [page, setPage] = useState('dashboard'); // 'dashboard' | 'signals' | 'demo' | 'info'
+  const [page, setPage] = useState('dashboard'); // 'dashboard' | 'signals' | 'review' | 'demo' | 'info'
   const [heatmapData, setHeatmapData] = useState(null);
   const [segments, setSegments] = useState([]);
   const [wsStatus, setWsStatus] = useState('connecting');
@@ -175,6 +177,7 @@ export default function App() {
           {[
             { key: 'dashboard', label: 'Dashboard' },
             { key: 'signals',   label: 'Signals' },
+            { key: 'review',    label: 'Review' },
             { key: 'demo',      label: 'Demo' },
             { key: 'info',      label: 'Info' },
           ].map(({ key, label }) => (
@@ -201,6 +204,15 @@ export default function App() {
           <span>OPB · OCTAVIO PÉREZ BRAVO · TREND ARBITRAGE & ZERO-DAY RESPONSE</span>
           <span>{new Date().toLocaleDateString('en-US', { year: 'numeric', month: 'long' }).toUpperCase()}</span>
         </footer>
+      </div>
+    );
+  }
+
+  if (page === 'review') {
+    return (
+      <div style={{ minHeight: '100vh', backgroundColor: 'var(--light)' }}>
+        <Nav current="review" />
+        <ReviewPage authFetch={authFetch} />
       </div>
     );
   }
@@ -306,6 +318,18 @@ export default function App() {
             />
           </div>
 
+          <div style={s.sectionHead}>
+            <div style={s.eyebrow}>
+              <div style={s.eyebrowLine} />
+              Arbitrage Gap
+            </div>
+            <p style={s.sectionDesc}>Rising topics the market has not crowded yet. Guidance only; it does not trigger actions.</p>
+          </div>
+
+          <div style={s.card}>
+            <GapChart authFetch={authFetch} />
+          </div>
+
           {clusterGauges.length > 0 && (
             <>
               <div style={s.divider} />
@@ -346,7 +370,7 @@ export default function App() {
             <div style={s.emptySegments}>
               <p style={{ fontFamily: 'var(--fb)', fontSize: '13px', color: 'var(--mid)', textAlign: 'center', lineHeight: 1.7, margin: 0 }}>
                 No active segments.<br />
-                Generated automatically when MPI ≥ 0.72.
+                Created automatically when a topic raises an alert.
               </p>
             </div>
           ) : (

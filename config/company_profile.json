@@ -1,0 +1,6 @@
+{
+  "_comment": "Describe what your company sells in 1-3 sentences. It is compared with each topic to score relevance. It is embedded locally and never leaves this machine. While empty, relevance is shown as unknown.",
+  "description": "",
+  "_comment_saturation": "News volume (percent of all articles GDELT monitors) at which a topic counts as half saturated.",
+  "half_saturation_volume_pct": 0.02
+}

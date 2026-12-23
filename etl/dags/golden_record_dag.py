@@ -48,19 +48,12 @@ def golden_record_dag() -> None:
 
         Returns dict with:
           all_results: list of MPIResult dicts for every cluster computed
-          triggered:   subset where mpi_score >= MPI_THRESHOLD
+          triggered:   subset for which the active detector (DETECTOR) raised an alert
         """
-        import os
-
-        from predictive.threshold_monitor import (
-            MPI_THRESHOLD,
-            SIGNAL_WINDOW_MINUTES,
-            compute_all_mpi,
-        )
+        from predictive.threshold_monitor import SIGNAL_WINDOW_MINUTES, compute_all_mpi
 
         all_results = compute_all_mpi(window_minutes=SIGNAL_WINDOW_MINUTES)
-        threshold = float(os.environ.get("MPI_THRESHOLD", str(MPI_THRESHOLD)))
-        triggered = [r for r in all_results if r["mpi_score"] >= threshold]
+        triggered = [r for r in all_results if r["alert"]]
 
         logger.info(
             "compute_mpi: %d total cluster(s), %d triggered",
@@ -83,6 +76,16 @@ def golden_record_dag() -> None:
         logger.info("archive_mpi: wrote %d row(s) to mpi_history", written)
 
     @task()
+    def measure_saturation(mpi_output: dict) -> None:
+        """Look up how crowded the strongest topics already are (Arbitrage Gap)."""
+        from predictive.arbitrage_gap import refresh_saturation
+
+        try:
+            refresh_saturation(mpi_output.get("all_results") or [])
+        except Exception as exc:  # noqa: BLE001 — optional context, never blocks alerts
+            logger.error("Saturation lookup failed: %s", exc)
+
+    @task()
     def generate_golden_records(mpi_output: dict) -> list[dict]:
         """Generate and persist a golden record for each triggered cluster."""
         triggered_clusters = mpi_output.get("triggered") or []
@@ -90,13 +93,14 @@ def golden_record_dag() -> None:
             logger.info("No clusters above threshold — nothing to generate")
             return []
 
-        from predictive.golden_record_generator import generate_and_persist
+        from predictive.golden_record_generator import generate_for_alert
 
         records: list[dict] = []
         for cluster_dict in triggered_clusters:
             try:
-                record = generate_and_persist(cluster_dict)
-                records.append(record)
+                record = generate_for_alert(cluster_dict)
+                if record:
+                    records.append(record)
             except Exception as exc:  # noqa: BLE001
                 logger.error(
                     "Failed to generate golden record for cluster=%r: %s",
@@ -121,6 +125,8 @@ def golden_record_dag() -> None:
         notifier = AlertNotifier(dashboard_url=dashboard_url)
 
         for record in golden_records:
+            if record.get("verification_status") == "rejected":
+                continue
             try:
                 notifier.fire(record)
             except Exception as exc:  # noqa: BLE001
@@ -146,7 +152,6 @@ def golden_record_dag() -> None:
 
         import psycopg2
 
-        from integrations._sync_log import already_synced, write_sync_log
         from integrations.audience_mapper import load_mapping, map_audience
         from integrations.google_ads import GoogleAdsAudienceSync
         from integrations.meta_ads import MetaAudienceSync
@@ -160,6 +165,8 @@ def golden_record_dag() -> None:
 
         with psycopg2.connect(dsn) as conn:
             for record in golden_records:
+                if record.get("verification_status") == "rejected":
+                    continue
                 record_id: str = record.get("id", "")
                 if not record_id:
                     logger.warning("sync_audiences: skipping record with no id")
@@ -208,12 +215,19 @@ def golden_record_dag() -> None:
         if not golden_records:
             return
 
+        import os
+
         from playbooks.engine import PlaybookEngine
+
+        # Safe by default: set PLAYBOOKS_DRY_RUN=false to let playbooks act for real.
+        dry_run = os.environ.get("PLAYBOOKS_DRY_RUN", "true").lower() != "false"
 
         engine = PlaybookEngine()
         for record in golden_records:
+            if record.get("verification_status") == "rejected":
+                continue
             try:
-                results = engine.run(record, dry_run=False)
+                results = engine.run(record, dry_run=dry_run)
                 for r in results:
                     if r.triggered and not r.cooldown_skipped:
                         logger.info(
@@ -232,6 +246,7 @@ def golden_record_dag() -> None:
 
     mpi_output = compute_mpi()
     archive_mpi(mpi_output)
+    measure_saturation(mpi_output)
     records = generate_golden_records(mpi_output)
     fire_alerts(records)
     sync_audiences(records)

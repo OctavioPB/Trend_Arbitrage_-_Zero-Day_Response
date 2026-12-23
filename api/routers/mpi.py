@@ -1,7 +1,6 @@
 """MPI router — current MPI heat map grid (topic clusters × 5-min time buckets)."""
 
 import logging
-from collections import defaultdict
 from datetime import datetime, timezone
 
 import psycopg2.extras
@@ -10,6 +9,7 @@ from fastapi import APIRouter, Depends, Query
 from api.auth import require_scope
 from api.db import get_conn
 from api.schemas.models import MPICell, MPIGridResponse
+from predictive.detection import CLUSTER_SQL, EVENT_TIME_SQL
 
 logger = logging.getLogger(__name__)
 
@@ -63,11 +63,11 @@ def build_mpi_grid_dict(window_minutes: int = 60) -> dict:
 # ── private ───────────────────────────────────────────────────────────────────
 
 
-_MPI_GRID_SQL = """
+_MPI_GRID_SQL = f"""
     SELECT
-        topic_tags[1]                                      AS primary_topic,
-        date_trunc('minute', collected_at)
-            - ((EXTRACT(MINUTE FROM collected_at)::int %% 5) * INTERVAL '1 minute')
+        primary_topic,
+        date_trunc('minute', event_time)
+            - ((EXTRACT(MINUTE FROM event_time)::int %% 5) * INTERVAL '1 minute')
                                                            AS time_bucket,
         COUNT(*)                                           AS signal_count,
         COALESCE(
@@ -75,11 +75,15 @@ _MPI_GRID_SQL = """
                 / NULLIF(COUNT(*), 0),
             0.0
         )                                                  AS sentiment_ratio
-    FROM enriched_signals
-    WHERE collected_at >= NOW() - (%s * INTERVAL '1 minute')
-      AND category IN ('opportunity', 'threat')
-      AND topic_tags IS NOT NULL
-      AND array_length(topic_tags, 1) > 0
+    FROM (
+        SELECT {CLUSTER_SQL} AS primary_topic, {EVENT_TIME_SQL} AS event_time, sentiment
+        FROM enriched_signals
+        WHERE collected_at >= NOW() - (%(window)s * INTERVAL '1 minute')
+          AND category IN ('opportunity', 'threat')
+          AND duplicate_of IS NULL
+    ) s
+    WHERE primary_topic IS NOT NULL
+      AND event_time >= NOW() - (%(window)s * INTERVAL '1 minute')
     GROUP BY primary_topic, time_bucket
     ORDER BY time_bucket ASC, primary_topic ASC
 """
@@ -89,7 +93,7 @@ def _build_mpi_grid(window_minutes: int, now: datetime) -> list[MPICell]:
     """Fetch signal aggregates from DB and compute per-cell heat map scores."""
     with get_conn() as conn:
         with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-            cur.execute(_MPI_GRID_SQL, (window_minutes,))
+            cur.execute(_MPI_GRID_SQL, {"window": window_minutes})
             rows = [dict(r) for r in cur.fetchall()]
 
     if not rows:

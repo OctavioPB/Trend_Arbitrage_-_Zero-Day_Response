@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 
 from api.auth import require_scope
 from api.db import get_conn
-from playbooks.engine import ActionResult, PlaybookEngine, PlaybookRunResult
+from playbooks.engine import PlaybookEngine, PlaybookRunResult
 
 logger = logging.getLogger(__name__)
 

@@ -11,6 +11,8 @@ import urllib.parse
 from collections import Counter
 from typing import Any
 
+from etl.tagging import normalize_tags, primary_topic
+
 logger = logging.getLogger(__name__)
 
 _REDDIT_URL_RE = re.compile(r"https?://(?:www\.)?reddit\.com/r/([^/]+)")
@@ -62,7 +64,7 @@ def group_by_topic(
     signals: list[dict],
     min_cluster_size: int = 2,
 ) -> dict[str, list[dict]]:
-    """Group enriched signals by their primary topic tag.
+    """Group enriched signals by topic cluster (their primary tag when unassigned).
 
     Signals with no topic_tags are assigned to the "__untagged__" cluster.
     Clusters smaller than min_cluster_size are discarded.
@@ -70,9 +72,7 @@ def group_by_topic(
     clusters: dict[str, list[dict]] = {}
 
     for signal in signals:
-        tags = signal.get("topic_tags", [])
-        primary = tags[0].lower() if tags else "__untagged__"
-        clusters.setdefault(primary, []).append(signal)
+        clusters.setdefault(primary_topic(signal), []).append(signal)
 
     return {
         topic: sigs
@@ -109,8 +109,7 @@ def _extract_site_section(url: str) -> str | None:
 def _aggregate_topic_tags(signals: list[dict]) -> list[str]:
     counter: Counter = Counter()
     for s in signals:
-        for tag in s.get("topic_tags", []):
-            counter[tag.lower()] += 1
+        counter.update(normalize_tags(s.get("topic_tags")))
     return [tag for tag, _ in counter.most_common(_MAX_TOPICS)]
 
 

@@ -32,7 +32,7 @@ A real-time marketing intelligence platform that detects external demand spikes 
 |---|---|---|
 | Message broker | Apache Kafka | Decouple ingestion from processing; handle burst traffic |
 | Orchestration | Apache Airflow | Schedule and monitor ETL DAGs |
-| LLM classification | Anthropic Codex API (`Codex-sonnet-4-20250514`) | Categorize raw signals semantically |
+| LLM classification | Local Ollama: Qwen classifies, Gemma verifies. Claude API optional | Categorize raw signals semantically |
 | Data store | PostgreSQL + Redis | Persistent records + ephemeral cache for hot signals |
 | Backend API | FastAPI (Python) | Serve enriched data to the dashboard |
 | Frontend | React + Recharts | Heat map and real-time trend dashboard |
@@ -130,8 +130,14 @@ REDIS_URL=redis://localhost:6379/0
 # Pipeline
 MPI_THRESHOLD=0.72          # Trigger Golden Record generation above this
 SIGNAL_WINDOW_MINUTES=60    # Rolling window for heat map
-LLM_MODEL=Codex-sonnet-4-20250514
+LLM_PROVIDER=ollama          # ollama (local) | anthropic
+LLM_CLASSIFIER_MODEL=qwen3:4b-instruct-2507-q4_K_M
+LLM_VERIFIER_MODEL=gemma4:26b-a4b-it-qat
+LLM_MODEL=claude-haiku-5-5   # only when LLM_PROVIDER=anthropic
 LLM_MAX_TOKENS=512
+DETECTOR=mpi                 # mpi | cusum
+CLUSTERING_MODE=tags         # tags | semantic
+PLAYBOOKS_DRY_RUN=true
 ```
 
 ---
@@ -174,7 +180,7 @@ LLM_MAX_TOKENS=512
 
 ### LLM Classification Task
 
-Use the Anthropic API to classify each raw signal. Keep prompts in `etl/prompts/classification_prompt.txt` — never hardcode them in Python files.
+Classify each raw signal with the configured provider (local Ollama by default). Keep prompts in `etl/prompts/classification_prompt.txt` — never hardcode them in Python files.
 
 **Classification output schema (JSON):**
 ```json
@@ -188,21 +194,15 @@ Use the Anthropic API to classify each raw signal. Keep prompts in `etl/prompts/
 }
 ```
 
-**API call pattern:**
+**API call pattern:** always go through the provider layer, never a vendor SDK directly.
 ```python
-import anthropic
+from etl.llm import get_provider
 
-client = anthropic.Anthropic()  # reads ANTHROPIC_API_KEY from env
-
-response = client.messages.create(
-    model="Codex-sonnet-4-20250514",
-    max_tokens=512,
-    system=open("prompts/classification_prompt.txt").read(),
-    messages=[{"role": "user", "content": raw_text}]
-)
+async with get_provider() as provider:          # LLM_PROVIDER=ollama | anthropic
+    result = await provider.classify(raw_text)  # validated ClassificationResult
 ```
 
-- Process signals in batches of 20; use `asyncio` + `anthropic.AsyncAnthropic` for parallelism
+- Process signals in batches of 20; use `asyncio`; `OLLAMA_MAX_PARALLEL` limits local parallelism
 - Implement exponential backoff on API rate limit errors (429)
 - Log `confidence < 0.6` cases for human review; do not discard them
 
@@ -321,7 +321,7 @@ pytest tests/integration/   # requires Docker services running
 - **Async:** Use `asyncio` throughout; no blocking calls in the ETL hot path
 - **Secrets:** Never commit `.env`; never log API keys; use `python-dotenv` locally
 - **Error handling:** All Kafka producers/consumers must handle connection failures gracefully with retry logic
-- **LLM calls:** Always validate JSON response structure before persisting; wrap in try/except with fallback category = `"noise"`
+- **LLM calls:** Always validate JSON response structure before persisting; on failure store `classification_status = "failed"` with no category and retry later. Never record a failure as `"noise"`
 - **Tests:** Unit-test the MPI formula and LLM classifier in isolation using mocked API responses; integration tests use testcontainers
 - **Migrations:** Use `alembic` for all PostgreSQL schema changes; never ALTER TABLE manually
 

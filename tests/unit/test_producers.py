@@ -102,6 +102,11 @@ class TestMakeEventId:
 
 
 class TestPublishWithRetry:
+    @pytest.fixture(autouse=True)
+    def _no_backoff_wait(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Keep all retries but skip the real waiting between them."""
+        monkeypatch.setattr(publish_with_retry.retry, "sleep", lambda _seconds: None)
+
     def _make_mock_producer(self) -> MagicMock:
         producer = MagicMock()
         future = MagicMock()

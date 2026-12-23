@@ -1,7 +1,7 @@
 """Signals router — enriched signal listing with filtering."""
 
 import logging
-from datetime import datetime, timezone
+from datetime import datetime
 
 import psycopg2.extras
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -16,14 +16,14 @@ router = APIRouter(prefix="/signals", tags=["signals"])
 
 _VALID_CATEGORIES = {"opportunity", "threat", "noise"}
 _VALID_URGENCIES = {"low", "medium", "high"}
-_VALID_SOURCES = {"reddit", "twitter", "scraper"}
+_VALID_SOURCES = {"reddit", "twitter", "scraper", "news", "rss", "linkedin"}
 
 
 @router.get("", response_model=SignalListResponse)
 def list_signals(
     category: str | None = Query(default=None, description="opportunity | threat | noise"),
     urgency: str | None = Query(default=None, description="low | medium | high"),
-    source: str | None = Query(default=None, description="reddit | twitter | scraper"),
+    source: str | None = Query(default=None, description="reddit | twitter | scraper | news | rss | linkedin"),
     from_dt: datetime | None = Query(default=None, description="ISO8601 lower bound on collected_at"),
     to_dt: datetime | None = Query(default=None, description="ISO8601 upper bound on collected_at"),
     page: int = Query(default=1, ge=1),
@@ -63,7 +63,7 @@ def list_signals(
     data_sql = f"""
         SELECT id::text, event_id::text, source, collected_at, enriched_at,
                category, confidence, topic_tags, sentiment, urgency,
-               engagement_score, url, reasoning
+               engagement_score, url, reasoning, classification_status
         FROM enriched_signals
         WHERE {where_sql}
         ORDER BY collected_at DESC
@@ -89,11 +89,13 @@ def _row_to_signal(row: dict) -> SignalResponse:
         source=row["source"],
         collected_at=row["collected_at"],
         enriched_at=row.get("enriched_at"),
-        category=row["category"] or "noise",
-        confidence=float(row["confidence"] or 0.0),
+        category=row["category"],
+        confidence=None if row["confidence"] is None else float(row["confidence"]),
+        classification_status=row["classification_status"],
+        low_confidence=row["confidence"] is None or float(row["confidence"]) < 0.6,
         topic_tags=row["topic_tags"] or [],
-        sentiment=row["sentiment"] or "neutral",
-        urgency=row["urgency"] or "low",
+        sentiment=row["sentiment"],
+        urgency=row["urgency"],
         engagement_score=float(row["engagement_score"] or 0.0),
         url=row.get("url") or "",
         reasoning=row.get("reasoning") or "",

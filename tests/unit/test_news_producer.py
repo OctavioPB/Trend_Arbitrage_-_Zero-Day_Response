@@ -184,14 +184,15 @@ class TestNewsProducerBuildEvent:
             "seendate": "20260501T120000Z",
         }
         event = p._build_event(article, article["url"], "gdelt", "ai chips")
-        assert event.collected_at.year == 2026
-        assert event.collected_at.month == 5
-        assert event.collected_at.day == 1
+        assert event.published_at.year == 2026
+        assert event.published_at.month == 5
+        assert event.published_at.day == 1
 
-    def test_build_event_missing_date_falls_back_to_now(self):
+    def test_build_event_missing_date_is_unknown(self):
         p = self._producer()
         article = {"url": "https://example.com/no-date", "title": "No date"}
         event = p._build_event(article, article["url"], "newsapi", "kw")
+        assert event.published_at is None  # unknown is recorded as unknown
         assert event.collected_at.tzinfo is not None
 
     def test_build_event_source_name_from_dict(self):
@@ -219,8 +220,10 @@ class TestNewsProducerBuildEvent:
     def test_poll_newsapi_handles_rate_limit(self, mock_get):
         p = self._producer()
         mock_get.return_value.status_code = 429
-        count = p._poll_newsapi("ai chips")
+        with patch("ingestion.producers.news_producer.time.sleep") as sleep:
+            count = p._poll_newsapi("ai chips")
         assert count == 0
+        sleep.assert_called_once()
 
     @patch("ingestion.producers.news_producer.requests.get")
     def test_poll_newsapi_handles_request_exception(self, mock_get):

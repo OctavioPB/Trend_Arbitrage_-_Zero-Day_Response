@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
@@ -14,7 +14,8 @@ class RawEvent(BaseModel):
 
     event_id: str
     source: Literal["reddit", "twitter", "scraper", "linkedin", "news", "rss"]
-    collected_at: datetime
+    collected_at: datetime  # when this system captured the event
+    published_at: datetime | None = None  # when the author published it, if known
     raw_text: str
     url: str
     author: str

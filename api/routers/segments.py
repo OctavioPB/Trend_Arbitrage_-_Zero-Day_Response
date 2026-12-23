@@ -4,7 +4,7 @@ import json
 import logging
 
 import psycopg2.extras
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 
 from api.auth import require_scope
 from api.db import get_conn
@@ -23,9 +23,13 @@ _LIST_SQL = """
         signal_count,
         audience_proxy,
         recommended_action,
-        expires_at
+        expires_at,
+        evidence,
+        display_name,
+        verification_status
     FROM golden_records
     WHERE expires_at > NOW()
+      AND (%(include_rejected)s OR verification_status <> 'rejected')
     ORDER BY mpi_score DESC, created_at DESC
     LIMIT 100
 """
@@ -33,12 +37,13 @@ _LIST_SQL = """
 
 @router.get("", response_model=GoldenRecordListResponse)
 def list_active_segments(
+    include_rejected: bool = Query(default=False, description="Also return rejected records"),
     _subject: str = Depends(require_scope("read:segments")),
 ) -> GoldenRecordListResponse:
     """Return active Golden Records (non-expired), ordered by MPI score descending."""
     with get_conn() as conn:
         with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-            cur.execute(_LIST_SQL)
+            cur.execute(_LIST_SQL, {"include_rejected": include_rejected})
             rows = [dict(r) for r in cur.fetchall()]
 
     records = [_row_to_record(r) for r in rows]
@@ -62,4 +67,7 @@ def _row_to_record(row: dict) -> GoldenRecordResponse:
         audience_proxy=audience_proxy,
         recommended_action=row.get("recommended_action") or "",
         expires_at=row["expires_at"],
+        display_name=row.get("display_name"),
+        verification_status=row["verification_status"],
+        evidence=row.get("evidence") or {},
     )

@@ -10,6 +10,7 @@ Design decisions:
   - dry_run=True runs the full evaluation and action dispatch but does NOT
     call external APIs and does NOT write a permanent DB row (persists with
     dry_run=True so the history endpoint still shows test runs).
+  - Spending actions must pass playbooks.guards, in dry runs too.
   - A failure in one action step is logged but does NOT block subsequent steps.
 """
 
@@ -22,11 +23,12 @@ import logging
 import os
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
 from typing import Any
 
 import psycopg2
 import psycopg2.extras
+
+from playbooks.guards import SPENDING_ACTIONS, spend_block_reason
 
 logger = logging.getLogger(__name__)
 
@@ -254,6 +256,26 @@ class PlaybookEngine:
                     )
                 )
                 continue
+
+            if action_type in SPENDING_ACTIONS:
+                blocked = spend_block_reason(golden_record, cfg)
+                if blocked:
+                    logger.warning(
+                        "Blocked %s for cluster=%r: %s",
+                        action_type,
+                        golden_record.get("topic_cluster"),
+                        blocked,
+                    )
+                    results.append(
+                        ActionResult(
+                            action_type=action_type,
+                            success=False,
+                            dry_run=dry_run,
+                            detail=f"Blocked: {blocked}",
+                            error="spend guard",
+                        )
+                    )
+                    continue
 
             try:
                 module = importlib.import_module(module_path)

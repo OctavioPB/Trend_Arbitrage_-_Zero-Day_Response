@@ -13,7 +13,11 @@
       {
         "type": "bid_adjustment",
         "bid_increase_pct": 15,
-        "max_cpc_limit": 5.00
+        "max_cpc_limit": 5.0,
+        "guard": {
+          "min_independent_authors": 3,
+          "min_sources": 2
+        }
       },
       {
         "type": "content_brief"
@@ -50,7 +54,11 @@
       {
         "type": "bid_adjustment",
         "bid_increase_pct": 20,
-        "max_cpc_limit": 8.00
+        "max_cpc_limit": 8.0,
+        "guard": {
+          "min_independent_authors": 3,
+          "min_sources": 2
+        }
       },
       {
         "type": "content_brief"
@@ -64,7 +72,9 @@
     "trigger": {
       "min_mpi": 0.72,
       "topic_cluster_pattern": "competitor-*",
-      "urgency": ["high"]
+      "urgency": [
+        "high"
+      ]
     },
     "cooldown_minutes": 120,
     "actions": [

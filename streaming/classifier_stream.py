@@ -11,14 +11,13 @@ Exactly-once semantics
   • kafka_stream_offsets table provides a secondary offset store.  On restart the
     consumer seeks to the stored position rather than relying solely on the Kafka
     consumer-group state.
-  • DB inserts use ON CONFLICT DO NOTHING (idempotent), so re-processing a batch
+  • DB inserts use ON CONFLICT and never replace a good classification, so re-processing a batch
     after a crash is safe.
 
 LLM rate limiting
 ─────────────────
-  The existing classify_batch() function already applies tenacity exponential
-  back-off on Anthropic 429 errors (up to 5 retries).  ClassifierStream does not
-  add additional retry logic — it relies on classify_batch() never raising.
+  classify_batch() never raises.  The provider retries short outages; signals that
+  still fail are stored as 'failed' and tried again when the stream is idle.
 
 Usage (entry point)
 ───────────────────
@@ -41,6 +40,7 @@ from kafka.structs import OffsetAndMetadata
 
 from etl.tasks.db_writer import write_enriched_signals
 from etl.tasks.llm_classifier import classify_batch
+from etl.tasks.retry_failed import load_failed_events
 from ingestion.config.kafka_config import (
     BOOTSTRAP_SERVERS,
     TOPIC_ENRICHED,
@@ -53,6 +53,8 @@ from streaming._offsets import commit_offsets, load_offsets
 logger = logging.getLogger(__name__)
 
 _CONSUMER_GROUP = "classifier-stream"
+_RETRY_INTERVAL_S = 60.0  # how often failed classifications are tried again
+_DB_RETRY_WAIT_S = 5.0
 _FLUSH_INTERVAL_S = 5.0  # flush partial batch after this many idle seconds
 
 
@@ -90,7 +92,7 @@ class ClassifierStream:
 
         logger.info("ClassifierStream started (batch_size=%d)", self._batch_size)
         buffer: list[tuple] = []  # (tp, msg, event_dict)
-        last_flush = time.monotonic()
+        last_flush = last_retry = time.monotonic()
 
         try:
             while self._running:
@@ -115,14 +117,22 @@ class ClassifierStream:
                 # Process a full batch immediately
                 while len(buffer) >= self._batch_size:
                     batch, buffer = buffer[: self._batch_size], buffer[self._batch_size :]
-                    self._process_batch(batch, consumer)
+                    if not self._process_batch(batch, consumer):
+                        self._rewind(batch + buffer, consumer)
+                        buffer = []
                     last_flush = time.monotonic()
 
                 # Flush partial batch after idle interval
                 if buffer and time.monotonic() - last_flush > _FLUSH_INTERVAL_S:
-                    self._process_batch(buffer, consumer)
-                    buffer.clear()
+                    if not self._process_batch(buffer, consumer):
+                        self._rewind(buffer, consumer)
+                    buffer = []
                     last_flush = time.monotonic()
+
+                # New signals come first; failed ones are retried only when idle.
+                if not buffer and time.monotonic() - last_retry > _RETRY_INTERVAL_S:
+                    self._retry_failed()
+                    last_retry = time.monotonic()
 
         finally:
             if buffer:
@@ -136,37 +146,48 @@ class ClassifierStream:
 
     # ── Core batch processing ──────────────────────────────────────────────────
 
+    def _classify_and_store(self, events: list[dict]) -> list[dict]:
+        """Classify, write to DB, then publish everything that was classified."""
+        enriched = [s.model_dump(mode="json") for s in asyncio.run(classify_batch(events))]
+        write_enriched_signals(enriched)
+        for d in enriched:
+            if d["classification_status"] == "failed":
+                continue
+            payload = {k: v for k, v in d.items() if k != "minhash"}
+            try:
+                publish_with_retry(self._producer, TOPIC_ENRICHED, payload, key=d["event_id"])
+            except Exception as exc:  # noqa: BLE001
+                logger.error("Failed to publish enriched signal: %s", exc)
+        return enriched
+
+    def _retry_failed(self) -> None:
+        try:
+            events = load_failed_events(limit=self._batch_size * 4)
+            if events:
+                self._classify_and_store(events)
+        except Exception as exc:  # noqa: BLE001
+            logger.error("Retry of failed classifications did not complete: %s", exc)
+
     def _process_batch(
         self,
         batch: list[tuple],
         consumer: KafkaConsumer,
-    ) -> None:
-        """Classify, write to DB, publish, then commit offsets."""
+    ) -> bool:
+        """Classify, write to DB, publish, then commit offsets.
+
+        Returns False when the database is down and the batch must be read again.
+        """
         events = [ev for _, _, ev in batch]
 
         try:
-            enriched_signals = asyncio.run(classify_batch(events))
-            enriched_dicts = [s.model_dump(mode="json") for s in enriched_signals]
-
-            write_enriched_signals(enriched_dicts)
-
-            for d in enriched_dicts:
-                try:
-                    publish_with_retry(
-                        self._producer, TOPIC_ENRICHED, d, key=d.get("event_id")
-                    )
-                except Exception as exc:  # noqa: BLE001
-                    logger.error("Failed to publish enriched signal: %s", exc)
+            enriched_dicts = self._classify_and_store(events)
 
             # Commit offsets only after successful DB write
             kafka_offsets: dict[TopicPartition, OffsetAndMetadata] = {}
             db_offsets: dict[int, int] = {}
             for tp, msg, _ in batch:
                 new_offset = msg.offset + 1
-                if (
-                    tp not in kafka_offsets
-                    or new_offset > kafka_offsets[tp].offset
-                ):
+                if tp not in kafka_offsets or new_offset > kafka_offsets[tp].offset:
                     kafka_offsets[tp] = OffsetAndMetadata(new_offset, None)
                     db_offsets[tp.partition] = new_offset
 
@@ -182,11 +203,22 @@ class ClassifierStream:
                 len(enriched_dicts),
             )
 
+        except (psycopg2.OperationalError, psycopg2.InterfaceError) as exc:
+            logger.error("Database unavailable — batch will be read again: %s", exc)
+            return False
         except Exception as exc:  # noqa: BLE001
-            logger.error(
-                "ClassifierStream batch failed — offsets NOT committed (will retry): %s",
-                exc,
-            )
+            # Retrying bad data would block the stream forever, so move on.
+            logger.error("ClassifierStream batch failed and was skipped: %s", exc)
+        return True
+
+    def _rewind(self, messages: list[tuple], consumer: KafkaConsumer) -> None:
+        """Seek back to the first unprocessed message of each partition, then wait."""
+        first: dict[TopicPartition, int] = {}
+        for tp, msg, _ in messages:
+            first[tp] = min(msg.offset, first.get(tp, msg.offset))
+        for tp, offset in first.items():
+            consumer.seek(tp, offset)
+        time.sleep(_DB_RETRY_WAIT_S)
 
     # ── Kafka consumer setup ───────────────────────────────────────────────────
 
@@ -197,7 +229,7 @@ class ClassifierStream:
             enable_auto_commit=False,
             auto_offset_reset="earliest",
             value_deserializer=lambda b: b,  # raw bytes; we parse manually
-            consumer_timeout_ms=-1,          # don't raise StopIteration
+            consumer_timeout_ms=-1,  # don't raise StopIteration
         )
         consumer.subscribe([TOPIC_RAW])
 
