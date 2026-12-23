@@ -1,4 +1,4 @@
-"""Meta Ads audience sync — creates a Custom Audience from topic interests and handles.
+"""Meta Ads audience sync — creates a Custom Audience from topic interests.
 
 Uses the Meta Marketing API to create an EMPTY custom audience. It reaches nobody until
 the marketing team adds people to it in Ads Manager.
@@ -93,13 +93,7 @@ class MetaAudienceSync:
     def _build_payload(self, golden_record_id: str, spec: AudienceSpec) -> dict:
         name = f"trend-arb-{spec.topic_cluster[:40]}-{golden_record_id[:8]}"
 
-        # Build a concise description from interests + handles
-        parts: list[str] = []
-        if spec.interests:
-            parts.append(", ".join(spec.interests[:5]))
-        if spec.handles:
-            parts.append("handles: " + ", ".join(spec.handles[:3]))
-        description = "; ".join(parts)[:_MAX_DESCRIPTION_LEN]
+        description = ", ".join(spec.interests[:5])[:_MAX_DESCRIPTION_LEN]
 
         return {
             "name": name,

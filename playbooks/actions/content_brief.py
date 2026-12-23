@@ -87,10 +87,10 @@ def _build_payload(config: dict, golden_record: dict) -> dict:
         "expires_at": golden_record.get("expires_at", ""),
         "angle": _derive_angle(mpi),
         "urgency": _derive_urgency(mpi),
+        # No account names here: the brief leaves the system and they are personal data.
         "audience_hints": {
             "subreddits": (audience.get("subreddits") or [])[:5],
             "top_topics": (audience.get("top_topics") or [])[:10],
-            "handles": (audience.get("handles") or [])[:5],
         },
     }
 

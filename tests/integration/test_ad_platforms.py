@@ -30,7 +30,7 @@ from integrations.meta_ads import MetaAudienceSync
 
 _AUDIENCE_PROXY = {
     "subreddits": ["r/MachineLearning", "r/artificial"],
-    "handles": ["@OpenAI", "@AnthropicAI"],
+    "twitter_handles": ["@OpenAI", "@AnthropicAI"],
     "top_topics": ["ai-chips", "GPU", "NVIDIA"],
     "site_sections": ["/ai", "/chips"],
 }
@@ -92,9 +92,8 @@ class TestAudienceMapper:
     def test_map_audience_deduplicates_keywords(self, spec):
         assert len(spec.keywords) == len(set(spec.keywords))
 
-    def test_map_audience_preserves_subreddits_and_handles(self, spec):
+    def test_map_audience_preserves_subreddits(self, spec):
         assert "r/MachineLearning" in spec.subreddits
-        assert "@OpenAI" in spec.handles
 
     def test_map_audience_falls_back_to_default_for_unknown_cluster(self):
         mapping = load_mapping()
