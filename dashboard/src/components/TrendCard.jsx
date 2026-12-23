@@ -16,6 +16,18 @@ function mpiBadge(score) {
   return { bg: '#E0F7EF', text: '#0D5C3A', dot: '#27B97C', label: 'LOW' };
 }
 
+const VERIFICATION = {
+  verified: 'Checked: the posts support this topic',
+  unverified: 'Not checked yet: review before acting',
+  rejected: 'Rejected: do not act on this',
+};
+
+function evidenceLine(e) {
+  if (!e || e.signals == null) return null;
+  const lean = e.direction > 0 ? 'mostly opportunity' : e.direction < 0 ? 'mostly threat' : 'mixed';
+  return `${e.independent_authors} authors · ${(e.sources ?? []).join(', ')} · ${lean}`;
+}
+
 export function TrendCard({ record }) {
   const [ttl, setTtl] = useState(record.ttl_seconds ?? 0);
 
@@ -44,7 +56,7 @@ export function TrendCard({ record }) {
         {/* Topic cluster — Fraunces italic on keyword */}
         <h3 style={styles.topic}>
           <em style={{ fontStyle: 'italic', color: 'var(--gold)' }}>
-            {record.topic_cluster}
+            {record.display_name || record.topic_cluster}
           </em>
         </h3>
 
@@ -64,6 +76,18 @@ export function TrendCard({ record }) {
         <div style={styles.signalLine}>
           {record.signal_count} signals · {record.audience_proxy?.subreddits?.join(', ') ?? ''}
         </div>
+
+        <div style={{ ...styles.signalLine, color: 'var(--dark)' }}>
+          {VERIFICATION[record.verification_status] ?? VERIFICATION.unverified}
+        </div>
+        {evidenceLine(record.evidence) && (
+          <div style={styles.signalLine}>{evidenceLine(record.evidence)}</div>
+        )}
+        {record.evidence?.review_reasons?.length > 0 && (
+          <div style={{ ...styles.signalLine, color: 'var(--dark)' }}>
+            Possible manipulation: {record.evidence.review_reasons.join('; ')}
+          </div>
+        )}
 
         {/* Recommended action */}
         {record.recommended_action && (

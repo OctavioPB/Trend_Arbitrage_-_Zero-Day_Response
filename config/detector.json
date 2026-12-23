@@ -1,0 +1,14 @@
+{
+  "_comment": "Surge detector settings, reloaded on every evaluation. threshold: evidence needed to alert (higher = fewer false alerts, slower). surge_factor: size of increase to detect. drift_allowance: tolerance for normal hour-to-hour variation. Test changes with: python -m evaluation.synthetic",
+  "surge_factor": 3.0,
+  "threshold": 5.0,
+  "drift_allowance": 1.0,
+  "min_signals": 4,
+  "bin_minutes": 5,
+  "lookback_hours": 6,
+  "alert_recency_minutes": 15,
+  "baseline_days": 7,
+  "prior_rate_per_hour": 1.0,
+  "prior_strength_hours": 6.0,
+  "min_rate_per_hour": 0.5
+}

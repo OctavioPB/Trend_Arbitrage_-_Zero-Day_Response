@@ -16,6 +16,7 @@ Run with:
 from __future__ import annotations
 
 import json
+import os
 import time
 import uuid
 from datetime import datetime, timezone
@@ -27,7 +28,7 @@ pytestmark = pytest.mark.integration
 
 # ── Infrastructure availability guards ───────────────────────────────────────
 
-_BOOTSTRAP = "localhost:9092"
+_BOOTSTRAP = os.environ.get("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092")
 
 
 def _kafka_available() -> bool:

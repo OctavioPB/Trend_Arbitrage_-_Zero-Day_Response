@@ -210,14 +210,14 @@ class LinkedInProducer:
                 if isinstance(created_at_raw, (int, float)):
                     # Unix ms timestamp
                     ts_sec = created_at_raw / 1000 if created_at_raw > 1e10 else created_at_raw
-                    collected_at = datetime.fromtimestamp(ts_sec, tz=timezone.utc)
+                    published_at = datetime.fromtimestamp(ts_sec, tz=timezone.utc)
                 else:
                     dt = datetime.fromisoformat(str(created_at_raw).replace("Z", "+00:00"))
-                    collected_at = dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+                    published_at = dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
             except (ValueError, OSError, OverflowError):
-                collected_at = datetime.now(tz=timezone.utc)
+                published_at = None
         else:
-            collected_at = datetime.now(tz=timezone.utc)
+            published_at = None
 
         likes = int(post.get("likes") or post.get("likeCount") or post.get("numLikes") or 0)
         comments = int(post.get("comments") or post.get("commentCount") or post.get("numComments") or 0)
@@ -225,7 +225,8 @@ class LinkedInProducer:
         return RawEvent(
             event_id=make_event_id("linkedin", url),
             source="linkedin",
-            collected_at=collected_at,
+            collected_at=datetime.now(tz=timezone.utc),
+            published_at=published_at,
             raw_text=text,
             url=url,
             author=str(author),

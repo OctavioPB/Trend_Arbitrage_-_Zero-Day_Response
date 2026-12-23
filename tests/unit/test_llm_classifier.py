@@ -1,49 +1,30 @@
-"""Unit tests for the LLM classifier.
+"""Unit tests for the LLM classifier. No real model is called."""
 
-All Anthropic API calls are mocked — no real API usage.
-pytest-asyncio is configured with asyncio_mode="auto" in pyproject.toml,
-so async test functions run without the @pytest.mark.asyncio decorator.
-"""
+from __future__ import annotations
 
 import json
 from datetime import datetime, timezone
-from typing import Any
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 from pydantic import ValidationError
 
-from etl.models import ClassificationResult, NOISE_FALLBACK
+from etl.llm.base import LLMUnavailableError
 from etl.tasks.llm_classifier import (
     LOW_CONFIDENCE_THRESHOLD,
-    _classify_one,
     _parse_classification,
     classify_batch,
     classify_batch_sync,
 )
+from tests.fakes import FakeProvider, classification
 
 
-# ── helpers ───────────────────────────────────────────────────────────────────
-
-
-def _valid_classification_json(**overrides: Any) -> str:
-    base = {
-        "category": "opportunity",
-        "confidence": 0.87,
-        "topic_tags": ["AI", "investment"],
-        "sentiment": "positive",
-        "urgency": "high",
-        "reasoning": "Strong demand signal in the text.",
-    }
-    base.update(overrides)
-    return json.dumps(base)
-
-
-def _raw_event(event_id: str = "evt-001", text: str = "some trend content") -> dict:
+def _event(event_id: str = "evt-001", text: str = "some trend content") -> dict:
     return {
         "event_id": event_id,
         "source": "reddit",
         "collected_at": datetime.now(tz=timezone.utc).isoformat(),
+        "published_at": "2026-05-01T10:00:00+00:00",
         "raw_text": text,
         "url": "https://reddit.com/r/technology/comments/abc/test",
         "author": "testuser",
@@ -52,179 +33,84 @@ def _raw_event(event_id: str = "evt-001", text: str = "some trend content") -> d
     }
 
 
-def _mock_client(response_text: str) -> AsyncMock:
-    """Build a mock AsyncAnthropic client that returns response_text."""
-    mock_content = MagicMock()
-    mock_content.text = response_text
-    mock_response = MagicMock()
-    mock_response.content = [mock_content]
-    client = AsyncMock()
-    client.messages.create = AsyncMock(return_value=mock_response)
-    return client
-
-
-# ── _parse_classification ─────────────────────────────────────────────────────
+def _always(answer: object) -> FakeProvider:
+    return FakeProvider(lambda _schema, _user: answer)
 
 
 class TestParseClassification:
     def test_valid_json_returns_result(self) -> None:
-        result = _parse_classification(_valid_classification_json())
+        result = _parse_classification(json.dumps(classification()))
         assert result.category == "opportunity"
         assert result.confidence == pytest.approx(0.87)
-        assert "AI" in result.topic_tags
 
-    def test_strips_markdown_code_fence(self) -> None:
-        wrapped = f"```json\n{_valid_classification_json()}\n```"
-        result = _parse_classification(wrapped)
-        assert result.category == "opportunity"
-
-    def test_strips_plain_code_fence(self) -> None:
-        wrapped = f"```\n{_valid_classification_json()}\n```"
-        result = _parse_classification(wrapped)
-        assert result.category == "opportunity"
+    @pytest.mark.parametrize("fence", ["```json\n{}\n```", "```\n{}\n```"])
+    def test_strips_code_fence(self, fence: str) -> None:
+        wrapped = fence.replace("{}", json.dumps(classification()))
+        assert _parse_classification(wrapped).category == "opportunity"
 
     def test_invalid_json_raises_decode_error(self) -> None:
         with pytest.raises(json.JSONDecodeError):
             _parse_classification("this is not json")
 
-    def test_wrong_category_raises_validation_error(self) -> None:
+    @pytest.mark.parametrize(
+        "bad", [{"category": "unknown"}, {"confidence": 1.5}, {"sentiment": "mixed"}]
+    )
+    def test_invalid_values_raise(self, bad: dict) -> None:
         with pytest.raises(ValidationError):
-            _parse_classification(_valid_classification_json(category="unknown"))
-
-    def test_confidence_out_of_range_raises(self) -> None:
-        with pytest.raises(ValidationError):
-            _parse_classification(_valid_classification_json(confidence=1.5))
-
-    def test_wrong_sentiment_raises(self) -> None:
-        with pytest.raises(ValidationError):
-            _parse_classification(_valid_classification_json(sentiment="mixed"))
-
-
-# ── _classify_one ─────────────────────────────────────────────────────────────
-
-
-class TestClassifyOne:
-    async def test_happy_path(self) -> None:
-        client = _mock_client(_valid_classification_json())
-        signal = await _classify_one(client, _raw_event())
-        assert signal.category == "opportunity"
-        assert signal.source == "reddit"
-        assert signal.event_id == "evt-001"
-
-    async def test_invalid_json_falls_back_to_noise(self) -> None:
-        client = _mock_client("I cannot classify this text right now.")
-        signal = await _classify_one(client, _raw_event())
-        assert signal.category == "noise"
-        assert signal.confidence == 0.0
-
-    async def test_wrong_schema_falls_back_to_noise(self) -> None:
-        client = _mock_client('{"result": "opportunity", "score": 0.9}')
-        signal = await _classify_one(client, _raw_event())
-        assert signal.category == "noise"
-
-    async def test_low_confidence_sets_flag(self) -> None:
-        low = _valid_classification_json(confidence=LOW_CONFIDENCE_THRESHOLD - 0.1)
-        client = _mock_client(low)
-        signal = await _classify_one(client, _raw_event())
-        assert signal.low_confidence is True
-
-    async def test_high_confidence_unsets_flag(self) -> None:
-        high = _valid_classification_json(confidence=0.95)
-        client = _mock_client(high)
-        signal = await _classify_one(client, _raw_event())
-        assert signal.low_confidence is False
-
-    async def test_event_fields_preserved(self) -> None:
-        client = _mock_client(_valid_classification_json())
-        event = _raw_event(event_id="my-id-123", text="specific content")
-        signal = await _classify_one(client, event)
-        assert signal.event_id == "my-id-123"
-        assert signal.raw_text == "specific content"
-        assert signal.engagement_score == 500.0
-
-    async def test_uses_lm_model_env_var(self) -> None:
-        client = _mock_client(_valid_classification_json())
-        with patch.dict("os.environ", {"LLM_MODEL": "claude-test-model-999"}):
-            # Re-import to pick up new env value would be needed for the module constant;
-            # instead, verify the client.messages.create is called (integration point).
-            await _classify_one(client, _raw_event())
-        client.messages.create.assert_called_once()
-        call_kwargs = client.messages.create.call_args.kwargs
-        assert "model" in call_kwargs
-
-    async def test_prompt_caching_header_present(self) -> None:
-        """System prompt must include cache_control: ephemeral."""
-        client = _mock_client(_valid_classification_json())
-        await _classify_one(client, _raw_event())
-        call_kwargs = client.messages.create.call_args.kwargs
-        system = call_kwargs.get("system", [])
-        assert isinstance(system, list)
-        assert system[0]["cache_control"]["type"] == "ephemeral"
-
-
-# ── classify_batch ────────────────────────────────────────────────────────────
+            _parse_classification(json.dumps(classification(**bad)))
 
 
 class TestClassifyBatch:
+    async def test_happy_path_preserves_event_and_normalizes_tags(self) -> None:
+        (signal,) = await classify_batch([_event(text="specific content")], _always(classification()))
+        assert signal.classification_status == "ok"
+        assert signal.category == "opportunity"
+        assert signal.classifier_model == "fake-classifier"
+        assert signal.topic_tags == ["ai", "investment-trends"]
+        assert signal.raw_text == "specific content"
+        assert signal.author == "testuser"
+        assert signal.published_at is not None
+
+    @pytest.mark.parametrize(
+        "bad", ["I cannot classify this.", '{"result": "opportunity"}', '{"category":']
+    )
+    async def test_unusable_output_is_failed_not_noise(self, bad: str) -> None:
+        (signal,) = await classify_batch([_event()], _always(bad))
+        assert signal.classification_status == "failed"
+        assert signal.category is None
+        assert signal.low_confidence is True
+
+    async def test_one_failure_does_not_affect_others(self) -> None:
+        provider = FakeProvider(
+            lambda _s, user: "broken" if "bad" in user else classification()
+        )
+        out = await classify_batch([_event("a"), _event("b", "bad"), _event("c")], provider)
+        assert [s.classification_status for s in out] == ["ok", "failed", "ok"]
+        assert [s.event_id for s in out] == ["a", "b", "c"]
+
+    async def test_outage_stops_calling_and_loses_nothing(self) -> None:
+        def down(_schema: str, _user: str) -> object:
+            raise LLMUnavailableError("connection refused")
+
+        provider = FakeProvider(down)
+        out = await classify_batch([_event(str(i)) for i in range(50)], provider)
+        assert len(out) == 50
+        assert all(s.classification_status == "failed" and s.category is None for s in out)
+        assert len(provider.calls) < 10
+
+    async def test_confidence_flag(self) -> None:
+        low = _always(classification(confidence=LOW_CONFIDENCE_THRESHOLD - 0.1))
+        high = _always(classification(confidence=0.95))
+        assert (await classify_batch([_event()], low))[0].low_confidence is True
+        assert (await classify_batch([_event()], high))[0].low_confidence is False
+
     async def test_empty_input_returns_empty(self) -> None:
-        result = await classify_batch([])
-        assert result == []
+        assert await classify_batch([]) == []
 
-    async def test_processes_all_events(self) -> None:
-        with patch("etl.tasks.llm_classifier.AsyncAnthropic") as MockClient:
-            MockClient.return_value = _mock_client(_valid_classification_json())
-            events = [_raw_event(f"evt-{i}") for i in range(3)]
-            results = await classify_batch(events)
-        assert len(results) == 3
-        assert all(r.category == "opportunity" for r in results)
-
-    async def test_individual_failure_returns_noise_not_crash(self) -> None:
-        """One event failing must not stop the rest of the batch."""
-        from anthropic import RateLimitError
-
-        client = AsyncMock()
-        # First call raises unrecoverable error (not RateLimitError), second succeeds
-        mock_content = MagicMock()
-        mock_content.text = _valid_classification_json(category="noise")
-        mock_ok = MagicMock()
-        mock_ok.content = [mock_content]
-
-        client.messages.create.side_effect = [
-            Exception("unexpected crash"),
-            mock_ok,
-        ]
-
-        with patch("etl.tasks.llm_classifier.AsyncAnthropic", return_value=client):
-            results = await classify_batch([_raw_event("fail"), _raw_event("ok")])
-
-        assert len(results) == 2
-        assert results[0].category == "noise"  # fallback for failed event
-
-    async def test_batches_in_groups_of_batch_size(self) -> None:
-        from etl.tasks.llm_classifier import BATCH_SIZE
-
-        with patch("etl.tasks.llm_classifier.AsyncAnthropic") as MockClient:
-            MockClient.return_value = _mock_client(_valid_classification_json())
-            events = [_raw_event(f"evt-{i}") for i in range(BATCH_SIZE + 5)]
-            results = await classify_batch(events)
-
-        assert len(results) == BATCH_SIZE + 5
-
-
-# ── classify_batch_sync ───────────────────────────────────────────────────────
-
-
-class TestClassifyBatchSync:
-    def test_returns_json_serializable_dicts(self) -> None:
-        with patch("etl.tasks.llm_classifier.AsyncAnthropic") as MockClient:
-            MockClient.return_value = _mock_client(_valid_classification_json())
-            results = classify_batch_sync([_raw_event()])
-
-        assert isinstance(results, list)
-        assert isinstance(results[0], dict)
-        # Must be JSON-serializable (for Airflow XCom)
+    def test_sync_wrapper_returns_json_serializable_dicts(self) -> None:
+        with patch(
+            "etl.tasks.llm_classifier.get_provider", return_value=_always(classification())
+        ):
+            results = classify_batch_sync([_event()])
         json.dumps(results[0])
-
-    def test_empty_input(self) -> None:
-        results = classify_batch_sync([])
-        assert results == []
+        assert results[0]["category"] == "opportunity"

@@ -138,16 +138,17 @@ class RSSProducer:
         if published_parsed:
             import calendar
 
-            collected_at = datetime.fromtimestamp(
+            published_at = datetime.fromtimestamp(
                 calendar.timegm(published_parsed), tz=timezone.utc
             )
         else:
-            collected_at = datetime.now(tz=timezone.utc)
+            published_at = None
 
         return RawEvent(
             event_id=make_event_id("rss", url),
             source="rss",
-            collected_at=collected_at,
+            collected_at=datetime.now(tz=timezone.utc),
+            published_at=published_at,
             raw_text=text,
             url=url,
             author=author,

@@ -52,7 +52,8 @@ def _build_event(tweet: tweepy.Tweet) -> RawEvent:
     return RawEvent(
         event_id=make_event_id("twitter", str(tweet.id)),
         source="twitter",
-        collected_at=tweet.created_at or datetime.now(tz=timezone.utc),
+        collected_at=datetime.now(tz=timezone.utc),
+        published_at=tweet.created_at or None,
         raw_text=tweet.text,
         url=tweet_url,
         author=author,

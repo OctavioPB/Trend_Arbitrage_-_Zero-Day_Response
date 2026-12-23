@@ -1,0 +1,11 @@
+{
+  "_comment": "Hand-written posts grouped by topic, with deliberately similar neighbours. Replace with real labeled signals before trusting the result.",
+  "ev-charging": ["Third broken EV charger I've found this week, need a portable one", "Why are there never enough electric vehicle charging stations on the highway?", "Los cargadores para autos eléctricos de mi ciudad nunca funcionan", "Home wallbox installers are booked out for two months here"],
+  "ebike-batteries": ["Another e-bike battery fire in my building, are any brands safe?", "Retailers are pulling e-bikes after lithium batteries overheated", "Se incendió la batería de una bicicleta eléctrica en mi edificio", "Looking for a UL certified battery for my electric bike"],
+  "ev-prices": ["Electric car prices dropped again, is now the time to buy an EV?", "Used Tesla values are collapsing", "Bajaron los precios de los autos eléctricos este mes", "Dealers are discounting electric SUVs heavily"],
+  "crm-switching": ["Cancelled my CRM after the third outage, what are people moving to?", "Our sales team wants to leave this CRM, it is too slow", "¿Qué CRM recomiendan? El nuestro se cae cada semana", "Migrating customer records out of our CRM, any alternative?"],
+  "streaming-prices": ["My streaming plan went up again, cancelling today", "Which streaming service is still worth the monthly price?", "Subió otra vez el precio de mi plan de streaming, ya cancelé", "Password sharing rules made my family drop the streaming subscription"],
+  "creatine": ["Everyone at my gym is asking about creatine gummies", "Creatine gummies are sold out in three stores near me", "¿Las gomitas de creatina funcionan igual que el polvo?", "Is creatine powder better than the chewable ones?"],
+  "protein-snacks": ["High protein chips are suddenly everywhere", "Best protein bars that do not taste like chalk?", "Las papitas con proteína están agotadas en el súper", "My coworkers are obsessed with protein popcorn"],
+  "standing-desks": ["My whole office wants a standing desk now", "Which sit-stand desk does not wobble?", "Busco un escritorio elevable para trabajar en casa", "Adjustable height desks are on back order until March"]
+}

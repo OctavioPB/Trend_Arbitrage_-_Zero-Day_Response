@@ -171,7 +171,7 @@ class NewsProducer:
         text = f"{title}\n{description}".strip()[:_MAX_TEXT_CHARS]
 
         # NewsAPI uses "publishedAt", GDELT uses "seendate" (YYYYMMDDTHHMMSSZ)
-        collected_at = _parse_date(article.get("publishedAt") or article.get("seendate"))
+        published_at = _parse_date(article.get("publishedAt") or article.get("seendate"))
 
         author = ""
         if article.get("author"):
@@ -184,7 +184,8 @@ class NewsProducer:
         return RawEvent(
             event_id=make_event_id("news", url),
             source="news",
-            collected_at=collected_at,
+            collected_at=datetime.now(tz=timezone.utc),
+            published_at=published_at,
             raw_text=text,
             url=url,
             author=author,
@@ -197,10 +198,10 @@ class NewsProducer:
         )
 
 
-def _parse_date(value: str | None) -> datetime:
-    """Parse ISO 8601 or GDELT date string; fall back to utcnow on failure."""
+def _parse_date(value: str | None) -> datetime | None:
+    """Parse ISO 8601 or GDELT date string; None when missing or invalid."""
     if not value:
-        return datetime.now(tz=timezone.utc)
+        return None
     try:
         # GDELT format: 20260429T120000Z
         if len(value) == 16 and "T" in value and value.endswith("Z"):
@@ -210,7 +211,7 @@ def _parse_date(value: str | None) -> datetime:
         dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
         return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
     except (ValueError, TypeError):
-        return datetime.now(tz=timezone.utc)
+        return None
 
 
 if __name__ == "__main__":

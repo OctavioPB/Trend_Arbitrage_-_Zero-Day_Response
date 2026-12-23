@@ -40,7 +40,7 @@ def _query_existing_ids(event_ids: list[str]) -> set[str]:
         with psycopg2.connect(dsn) as conn:
             with conn.cursor() as cur:
                 cur.execute(
-                    "SELECT event_id::text FROM enriched_signals WHERE event_id = ANY(%s)",
+                    "SELECT event_id::text FROM enriched_signals WHERE event_id = ANY(%s::uuid[])",
                     (event_ids,),
                 )
                 rows = cur.fetchall()

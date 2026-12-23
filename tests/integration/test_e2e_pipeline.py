@@ -24,10 +24,15 @@ os.environ.setdefault(
     "postgresql://trend:trend@localhost:5432/trend_arbitrage",
 )
 
+from api.auth import SCOPES, create_access_token  # noqa: E402
 from api.main import app  # noqa: E402 — must import after env var is set
 from starlette.testclient import TestClient
 
-_client = TestClient(app, raise_server_exceptions=False)
+_TOKEN = create_access_token("e2e-test", list(SCOPES))
+_client = TestClient(
+    app, raise_server_exceptions=False, headers={"Authorization": f"Bearer {_TOKEN}"}
+)
+_WS_URL = f"/ws/heatmap?token={_TOKEN}"
 
 _DSN = os.environ.get("POSTGRES_DSN", "postgresql://trend:trend@localhost:5432/trend_arbitrage")
 
@@ -195,9 +200,9 @@ class TestMpiWithSyntheticData:
     def test_time_buckets_within_60min_window(self, seeded_50_signals) -> None:
         data = _client.get("/mpi?window_minutes=60").json()
         now = datetime.now(tz=timezone.utc)
-        cutoff_iso = (now - timedelta(minutes=60)).isoformat()
+        cutoff = now - timedelta(minutes=65)  # a 5-minute bucket can start before the window
         for tb in data["time_buckets"]:
-            assert tb >= cutoff_iso, f"Time bucket {tb} is outside the 60-min window"
+            assert datetime.fromisoformat(tb) >= cutoff, f"Time bucket {tb} is outside the 60-min window"
 
     def test_window_minutes_param_propagated(self, seeded_50_signals) -> None:
         data = _client.get("/mpi?window_minutes=30").json()
@@ -258,7 +263,7 @@ class TestSegmentsE2E:
 
 class TestWebSocketE2E:
     def test_websocket_push_contains_seeded_clusters(self, seeded_50_signals) -> None:
-        with _client.websocket_connect("/ws/heatmap") as ws:
+        with _client.websocket_connect(_WS_URL) as ws:
             data = ws.receive_json()
         actual_clusters = set(data.get("topic_clusters", []))
         expected = set(_SEED_TOPICS)
@@ -267,7 +272,7 @@ class TestWebSocketE2E:
         )
 
     def test_websocket_cells_have_correct_structure(self, seeded_50_signals) -> None:
-        with _client.websocket_connect("/ws/heatmap") as ws:
+        with _client.websocket_connect(_WS_URL) as ws:
             data = ws.receive_json()
         for cell in data.get("cells", []):
             assert "topic_cluster" in cell
@@ -279,7 +284,7 @@ class TestWebSocketE2E:
     def test_websocket_push_after_disconnect_does_not_crash_server(
         self, seeded_50_signals
     ) -> None:
-        with _client.websocket_connect("/ws/heatmap") as ws:
+        with _client.websocket_connect(_WS_URL) as ws:
             ws.receive_json()
             # Abrupt disconnect
 

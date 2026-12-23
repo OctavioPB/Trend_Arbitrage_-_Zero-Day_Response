@@ -79,6 +79,7 @@ class RedditProducer:
             event_id=make_event_id("reddit", post.id),
             source="reddit",
             collected_at=datetime.now(tz=timezone.utc),
+            published_at=datetime.fromtimestamp(float(post.created_utc), tz=timezone.utc),
             raw_text=text,
             url=f"https://reddit.com{post.permalink}",
             author=str(post.author) if post.author else "[deleted]",

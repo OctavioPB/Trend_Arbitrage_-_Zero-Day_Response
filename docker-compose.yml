@@ -2,7 +2,7 @@ version: "3.9"
 
 x-airflow-common:
   &airflow-common
-  image: apache/airflow:2.8.4
+  image: apache/airflow:2.8.4-python3.11
   environment:
     &airflow-common-env
     AIRFLOW__CORE__EXECUTOR: LocalExecutor
@@ -14,7 +14,7 @@ x-airflow-common:
     AIRFLOW__WEBSERVER__EXPOSE_CONFIG: "true"
     AIRFLOW__LOGGING__LOGGING_LEVEL: INFO
     PYTHONPATH: /opt/airflow/project
-    _PIP_ADDITIONAL_REQUIREMENTS: "anthropic>=0.40.0 praw>=7.7.0 kafka-python>=2.0.2 tenacity>=8.3.0 psycopg2-binary>=2.9.9"
+    _PIP_ADDITIONAL_REQUIREMENTS: "anthropic>=0.40.0 praw>=7.7.0 kafka-python>=2.0.2 tenacity>=8.3.0 psycopg2-binary>=2.9.9 numpy>=1.26 httpx>=0.27 pydantic>=2.7.0"
     ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
     POSTGRES_DSN: ${POSTGRES_DSN:-postgresql://trend:trend@postgres:5432/trend_arbitrage}
     REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
@@ -22,13 +22,35 @@ x-airflow-common:
     KAFKA_TOPIC_RAW: ${KAFKA_TOPIC_RAW:-raw_signals}
     KAFKA_TOPIC_ENRICHED: ${KAFKA_TOPIC_ENRICHED:-enriched_signals}
     KAFKA_TOPIC_MPI_UPDATE: ${KAFKA_TOPIC_MPI_UPDATE:-mpi_update}
-    LLM_MODEL: ${LLM_MODEL:-claude-sonnet-4-20250514}
+    LLM_PROVIDER: ${LLM_PROVIDER:-ollama}
+    # Containers reach Ollama on the host machine through this address.
+    OLLAMA_BASE_URL: ${OLLAMA_DOCKER_URL:-http://host.docker.internal:11434}
+    LLM_CLASSIFIER_MODEL: ${LLM_CLASSIFIER_MODEL:-qwen3:4b-instruct-2507-q4_K_M}
+    LLM_VERIFIER_MODEL: ${LLM_VERIFIER_MODEL:-gemma4:26b-a4b-it-qat}
+    EMBEDDING_MODEL: ${EMBEDDING_MODEL:-bge-m3:latest}
+    OLLAMA_NUM_CTX: ${OLLAMA_NUM_CTX:-4096}
+    OLLAMA_MAX_PARALLEL: ${OLLAMA_MAX_PARALLEL:-2}
+    LLM_MODEL: ${LLM_MODEL:-claude-haiku-5-5}
+    VERIFY_GOLDEN_RECORDS: ${VERIFY_GOLDEN_RECORDS:-true}
+    GOLDEN_RECORD_COOLDOWN_MINUTES: ${GOLDEN_RECORD_COOLDOWN_MINUTES:-60}
+    DETECTOR: ${DETECTOR:-mpi}
+    CLUSTERING_MODE: ${CLUSTERING_MODE:-tags}
+    CLUSTER_SIMILARITY: ${CLUSTER_SIMILARITY:-0.66}
     LLM_MAX_TOKENS: ${LLM_MAX_TOKENS:-512}
     MPI_THRESHOLD: ${MPI_THRESHOLD:-0.72}
     SIGNAL_WINDOW_MINUTES: ${SIGNAL_WINDOW_MINUTES:-60}
     # ENRICHMENT_MODE=streaming activates the streaming pipeline.
     # ENRICHMENT_MODE=batch (default) uses the Airflow DAG path.
     ENRICHMENT_MODE: ${ENRICHMENT_MODE:-batch}
+    PLAYBOOKS_DRY_RUN: ${PLAYBOOKS_DRY_RUN:-true}
+    SATURATION_ENABLED: ${SATURATION_ENABLED:-true}
+    SOURCE_WEIGHTS_PATH: /opt/airflow/project/config/source_weights.json
+    MPI_WEIGHTS_PATH: /opt/airflow/project/config/mpi_weights.json
+    DETECTOR_CONFIG_PATH: /opt/airflow/project/config/detector.json
+    COMPANY_PROFILE_PATH: /opt/airflow/project/config/company_profile.json
+    CALIBRATION_PATH: /opt/airflow/project/config/calibration.json
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
   volumes:
     - .:/opt/airflow/project
     - ./etl/dags:/opt/airflow/dags
@@ -53,7 +75,20 @@ x-streaming-common:
     KAFKA_TOPIC_RAW: ${KAFKA_TOPIC_RAW:-raw_signals}
     KAFKA_TOPIC_ENRICHED: ${KAFKA_TOPIC_ENRICHED:-enriched_signals}
     KAFKA_TOPIC_MPI_UPDATE: ${KAFKA_TOPIC_MPI_UPDATE:-mpi_update}
-    LLM_MODEL: ${LLM_MODEL:-claude-sonnet-4-20250514}
+    LLM_PROVIDER: ${LLM_PROVIDER:-ollama}
+    # Containers reach Ollama on the host machine through this address.
+    OLLAMA_BASE_URL: ${OLLAMA_DOCKER_URL:-http://host.docker.internal:11434}
+    LLM_CLASSIFIER_MODEL: ${LLM_CLASSIFIER_MODEL:-qwen3:4b-instruct-2507-q4_K_M}
+    LLM_VERIFIER_MODEL: ${LLM_VERIFIER_MODEL:-gemma4:26b-a4b-it-qat}
+    EMBEDDING_MODEL: ${EMBEDDING_MODEL:-bge-m3:latest}
+    OLLAMA_NUM_CTX: ${OLLAMA_NUM_CTX:-4096}
+    OLLAMA_MAX_PARALLEL: ${OLLAMA_MAX_PARALLEL:-2}
+    LLM_MODEL: ${LLM_MODEL:-claude-haiku-5-5}
+    VERIFY_GOLDEN_RECORDS: ${VERIFY_GOLDEN_RECORDS:-true}
+    GOLDEN_RECORD_COOLDOWN_MINUTES: ${GOLDEN_RECORD_COOLDOWN_MINUTES:-60}
+    DETECTOR: ${DETECTOR:-mpi}
+    CLUSTERING_MODE: ${CLUSTERING_MODE:-tags}
+    CLUSTER_SIMILARITY: ${CLUSTER_SIMILARITY:-0.66}
     LLM_MAX_TOKENS: ${LLM_MAX_TOKENS:-512}
     MPI_THRESHOLD: ${MPI_THRESHOLD:-0.72}
     SIGNAL_WINDOW_MINUTES: ${SIGNAL_WINDOW_MINUTES:-60}
@@ -61,7 +96,13 @@ x-streaming-common:
     SOURCE_WEIGHTS_PATH: /app/config/source_weights.json
     MPI_WEIGHTS_PATH: /app/config/mpi_weights.json
     ENRICHMENT_MODE: ${ENRICHMENT_MODE:-batch}
+    DETECTOR_CONFIG_PATH: /app/config/detector.json
+    SATURATION_ENABLED: ${SATURATION_ENABLED:-true}
+    COMPANY_PROFILE_PATH: /app/config/company_profile.json
+    CALIBRATION_PATH: /app/config/calibration.json
     LOG_LEVEL: ${LOG_LEVEL:-INFO}
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
   volumes:
     - .:/app
   depends_on:

@@ -11,7 +11,7 @@ enriched_signals Kafka topic for downstream consumers.
 import json
 import logging
 import os
-from datetime import datetime, timedelta
+from datetime import timedelta
 
 from airflow.decorators import dag, task
 from airflow.utils.dates import days_ago
@@ -79,6 +79,14 @@ def semantic_enrichment_dag() -> None:
         return filter_new_events(events)
 
     @task()
+    def add_failed(events: list[dict]) -> list[dict]:
+        """Add signals whose earlier classification failed, so an outage loses nothing."""
+        from etl.tasks.retry_failed import load_failed_events
+
+        known = {e["event_id"] for e in events}
+        return events + [e for e in load_failed_events() if e["event_id"] not in known]
+
+    @task()
     def classify(events: list[dict]) -> list[dict]:
         """Batch-classify events with the LLM. Returns enriched signal dicts."""
         if not events:
@@ -89,13 +97,14 @@ def semantic_enrichment_dag() -> None:
         return classify_batch_sync(events)
 
     @task()
-    def write_db(enriched: list[dict]) -> int:
-        """Insert enriched signals into PostgreSQL."""
+    def write_db(enriched: list[dict]) -> list[dict]:
+        """Store enriched signals and return them with clusters and duplicates filled in."""
         if not enriched:
-            return 0
+            return []
         from etl.tasks.db_writer import write_enriched_signals
 
-        return write_enriched_signals(enriched)
+        write_enriched_signals(enriched)
+        return [{k: v for k, v in e.items() if k != "minhash"} for e in enriched]
 
     @task()
     def publish_enriched(enriched: list[dict]) -> None:
@@ -104,6 +113,7 @@ def semantic_enrichment_dag() -> None:
             return
         from ingestion.config.kafka_config import TOPIC_ENRICHED, create_producer, publish_with_retry
 
+        enriched = [e for e in enriched if e.get("classification_status") != "failed"]
         producer = create_producer()
         for signal in enriched:
             publish_with_retry(producer, TOPIC_ENRICHED, signal, key=signal.get("event_id"))
@@ -112,9 +122,8 @@ def semantic_enrichment_dag() -> None:
     # ── wiring ────────────────────────────────────────────────────────────────
     raw = consume_raw()
     deduped = deduplicate(raw)
-    classified = classify(deduped)
-    write_db(classified)
-    publish_enriched(classified)
+    classified = classify(add_failed(deduped))
+    publish_enriched(write_db(classified))
 
 
 semantic_enrichment_dag()

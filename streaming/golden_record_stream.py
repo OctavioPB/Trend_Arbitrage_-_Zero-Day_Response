@@ -1,22 +1,19 @@
 """GoldenRecordStream — triggers Golden Record generation from mpi_update events.
 
-Listens to the mpi_update topic.  When a cluster's MPI crosses MPI_THRESHOLD,
-calls generate_and_persist() to create a Golden Record, write it to DB, and
+Listens to the mpi_update topic.  When the active detector raised an alert, calls
+generate_for_alert() to verify the cluster, create a Golden Record, write it to DB, and
 publish golden_record_ready — exactly as the batch path does.
 
 Cooldown
 ────────
-  A per-cluster in-memory cooldown (default 5 min) prevents duplicate Golden
-  Records when the MPI oscillates around the threshold.  The cooldown is not
-  persisted — on restart it resets, so the first crossing after a restart always
-  triggers a record.
+  A per-cluster in-memory cooldown (default 5 min) avoids needless work.  The
+  limit that survives restarts is GOLDEN_RECORD_COOLDOWN_MINUTES, checked in the DB.
 
 Exactly-once
 ────────────
-  Kafka offsets are committed manually after each poll cycle.  generate_and_persist()
-  uses INSERT RETURNING with idempotent logic (topic_cluster + created_at bucket).
-  If the process crashes between a DB write and an offset commit, the event is
-  re-processed but the duplicate DB write is a no-op.
+  Kafka offsets are committed manually after each poll cycle.  If the process
+  crashes between a DB write and an offset commit, the event is re-processed, and
+  the database cooldown prevents a second record.
 
 Usage
 ─────
@@ -29,7 +26,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -60,7 +56,6 @@ class GoldenRecordStream:
 
     def __init__(self, config: dict | None = None) -> None:
         cfg = config or _load_config()
-        self._threshold: float = float(os.environ.get("MPI_THRESHOLD", "0.72"))
         self._cooldown_minutes: int = int(cfg.get("golden_record_cooldown_minutes", 5))
         self._poll_timeout_ms: int = int(cfg.get("consumer_poll_timeout_ms", 1000))
 
@@ -77,8 +72,7 @@ class GoldenRecordStream:
         consumer = self._create_consumer()
 
         logger.info(
-            "GoldenRecordStream started (threshold=%.3f cooldown=%dm)",
-            self._threshold,
+            "GoldenRecordStream started (cooldown=%dm)",
             self._cooldown_minutes,
         )
 
@@ -95,7 +89,7 @@ class GoldenRecordStream:
                         except (json.JSONDecodeError, UnicodeDecodeError):
                             logger.warning("Bad JSON at partition=%d offset=%d", tp.partition, msg.offset)
                         else:
-                            if float(event.get("mpi_score", 0.0)) >= self._threshold:
+                            if event.get("alert"):
                                 self._maybe_generate(event)
 
                         new_off = msg.offset + 1
@@ -139,10 +133,12 @@ class GoldenRecordStream:
                 return
 
         try:
-            from predictive.golden_record_generator import generate_and_persist
+            from predictive.golden_record_generator import generate_for_alert
 
-            record = generate_and_persist(event)
+            record = generate_for_alert(event)
             self._cooldown[cluster] = datetime.now(tz=timezone.utc)
+            if record is None:
+                return
             logger.info(
                 "Golden record generated: id=%s cluster=%r mpi=%.3f",
                 record.get("id"),

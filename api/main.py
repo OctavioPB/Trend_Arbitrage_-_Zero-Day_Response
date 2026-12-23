@@ -10,8 +10,7 @@ from fastapi.responses import JSONResponse
 
 from api.auth import decode_token
 from api.db import close_pool
-from api.middleware.rate_limit import RateLimitMiddleware
-from api.routers import alerts, auth, clusters, demo, history, mpi, performance, playbooks, segments, signals
+from api.routers import alerts, auth, clusters, demo, gap, history, mpi, performance, playbooks, review, segments, signals
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +51,8 @@ app.include_router(playbooks.router)
 app.include_router(performance.router)
 app.include_router(clusters.router)
 app.include_router(demo.router)
+app.include_router(gap.router)
+app.include_router(review.router)
 
 
 # ── health ────────────────────────────────────────────────────────────────────

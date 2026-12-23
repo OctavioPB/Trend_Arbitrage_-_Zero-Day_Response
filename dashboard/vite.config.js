@@ -20,6 +20,8 @@ export default defineConfig({
       '/playbooks':   { target: 'http://localhost:8000', changeOrigin: true },
       '/alerts':      { target: 'http://localhost:8000', changeOrigin: true },
       '/clusters':    { target: 'http://localhost:8000', changeOrigin: true },
+      '/gap':         { target: 'http://localhost:8000', changeOrigin: true },
+      '/review':      { target: 'http://localhost:8000', changeOrigin: true },
       '/demo':        { target: 'http://localhost:8000', changeOrigin: true },
     },
   },
