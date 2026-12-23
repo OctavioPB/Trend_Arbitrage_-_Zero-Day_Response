@@ -39,6 +39,7 @@ from kafka import KafkaConsumer, TopicPartition
 from kafka.structs import OffsetAndMetadata
 
 from etl.tasks.db_writer import write_enriched_signals
+from etl.tasks.deduplicator import filter_new_events
 from etl.tasks.llm_classifier import classify_batch
 from etl.tasks.retry_failed import load_failed_events
 from ingestion.config.kafka_config import (
@@ -48,7 +49,7 @@ from ingestion.config.kafka_config import (
     create_producer,
     publish_with_retry,
 )
-from streaming._offsets import commit_offsets, load_offsets
+from streaming._offsets import commit_offsets, load_offsets, poll_for_assignment
 
 logger = logging.getLogger(__name__)
 
@@ -180,7 +181,9 @@ class ClassifierStream:
         events = [ev for _, _, ev in batch]
 
         try:
-            enriched_dicts = self._classify_and_store(events)
+            # Check before classifying: the LLM is by far the slowest step.
+            new_events = filter_new_events(events)
+            enriched_dicts = self._classify_and_store(new_events) if new_events else []
 
             # Commit offsets only after successful DB write
             kafka_offsets: dict[TopicPartition, OffsetAndMetadata] = {}
@@ -188,7 +191,7 @@ class ClassifierStream:
             for tp, msg, _ in batch:
                 new_offset = msg.offset + 1
                 if tp not in kafka_offsets or new_offset > kafka_offsets[tp].offset:
-                    kafka_offsets[tp] = OffsetAndMetadata(new_offset, None)
+                    kafka_offsets[tp] = OffsetAndMetadata(new_offset, "", -1)
                     db_offsets[tp.partition] = new_offset
 
             consumer.commit(kafka_offsets)
@@ -234,7 +237,7 @@ class ClassifierStream:
         consumer.subscribe([TOPIC_RAW])
 
         # Poll once to trigger partition assignment, then seek to stored offsets
-        consumer.poll(timeout_ms=5000)
+        poll_for_assignment(consumer)
         self._seek_to_stored_offsets(consumer)
         return consumer
 

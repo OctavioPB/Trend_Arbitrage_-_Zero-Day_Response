@@ -16,15 +16,17 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # Copy only requirements first to leverage layer cache
 COPY requirements.txt .
+# Quotes matter: without them the shell treats ">=" as "write output to a file".
 RUN pip install --no-cache-dir \
-        anthropic>=0.40.0 \
-        kafka-python>=2.0.2 \
-        psycopg2-binary>=2.9.9 \
-        pydantic>=2.7.0 \
-        tenacity>=8.3.0 \
-        python-dotenv>=1.0.0 \
+        "anthropic>=0.40.0" \
+        "kafka-python>=2.1.0,<3" \
+        "psycopg2-binary>=2.9.9" \
+        "pydantic>=2.7.0" \
+        "tenacity>=8.3.0" \
+        "python-dotenv>=1.0.0" \
         "httpx>=0.27.0" \
-        "numpy>=1.26.0"
+        "numpy>=1.26.0" \
+        "requests>=2.31.0"
 
 # Copy the full project so all internal imports resolve
 COPY . .

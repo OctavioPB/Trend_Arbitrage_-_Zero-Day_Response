@@ -3,7 +3,7 @@
 POST   /demo/seed   — insert synthetic data for 5 clusters + create golden records
 DELETE /demo/reset  — truncate enriched_signals and golden_records
 
-Both endpoints require write:alerts scope (admin-only in the single-user setup).
+Seeding requires the write:alerts scope; reset deletes real data too and requires admin.
 """
 
 from __future__ import annotations
@@ -14,11 +14,13 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 import psycopg2.extras
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 
+from api.auth import require_scope
 from api.db import get_conn
-from api.routers.clusters import DEFAULTS as _CLUSTER_DEFAULTS, ensure_table as _ensure_clusters
+from api.routers.clusters import DEFAULTS as _CLUSTER_DEFAULTS
+from api.routers.clusters import ensure_table as _ensure_clusters
 
 logger = logging.getLogger(__name__)
 
@@ -85,7 +87,7 @@ class ResetResponse(BaseModel):
 
 
 @router.post("/seed", response_model=SeedResponse)
-def seed_demo() -> SeedResponse:
+def seed_demo(_subject: str = Depends(require_scope("write:alerts"))) -> SeedResponse:
     """Insert synthetic enriched_signals for 5 clusters and create golden records."""
     now = datetime.now(tz=timezone.utc)
     cluster_results: list[ClusterResult] = []
@@ -199,7 +201,7 @@ def seed_demo() -> SeedResponse:
 
 
 @router.delete("/reset", response_model=ResetResponse)
-def reset_demo() -> ResetResponse:
+def reset_demo(_subject: str = Depends(require_scope("admin"))) -> ResetResponse:
     """Delete all rows from enriched_signals and golden_records."""
     with get_conn() as conn:
         with conn.cursor() as cur:

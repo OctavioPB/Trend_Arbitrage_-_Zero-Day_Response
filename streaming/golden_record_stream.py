@@ -34,7 +34,7 @@ from kafka import KafkaConsumer, TopicPartition
 from kafka.structs import OffsetAndMetadata
 
 from ingestion.config.kafka_config import BOOTSTRAP_SERVERS
-from streaming._offsets import commit_offsets, load_offsets
+from streaming._offsets import commit_offsets, load_offsets, poll_for_assignment
 from streaming.mpi_stream import TOPIC_MPI_UPDATE
 
 logger = logging.getLogger(__name__)
@@ -94,7 +94,7 @@ class GoldenRecordStream:
 
                         new_off = msg.offset + 1
                         if tp not in kafka_offsets or new_off > kafka_offsets[tp].offset:
-                            kafka_offsets[tp] = OffsetAndMetadata(new_off, None)
+                            kafka_offsets[tp] = OffsetAndMetadata(new_off, "", -1)
                             db_offsets[tp.partition] = new_off
 
                 if kafka_offsets:
@@ -165,7 +165,7 @@ class GoldenRecordStream:
             consumer_timeout_ms=-1,
         )
         consumer.subscribe([TOPIC_MPI_UPDATE])
-        consumer.poll(timeout_ms=5000)
+        poll_for_assignment(consumer)
         self._seek_to_stored_offsets(consumer)
         return consumer
 

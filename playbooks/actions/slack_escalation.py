@@ -13,6 +13,8 @@ import os
 
 import requests
 
+from playbooks.actions._errors import describe
+
 logger = logging.getLogger(__name__)
 
 _TIMEOUT = 10
@@ -33,7 +35,7 @@ def execute(config: dict, golden_record: dict, dry_run: bool = False) -> dict:
             "type": "slack_escalation",
             "success": True,
             "dry_run": True,
-            "detail": f"DRY RUN — would POST escalation to {webhook_url or '[SLACK_WEBHOOK_URL not set]'}",
+            "detail": f"DRY RUN — would POST escalation to {'SLACK_WEBHOOK_URL' if webhook_url else '[SLACK_WEBHOOK_URL not set]'}",
             "payload": payload,
         }
 
@@ -61,13 +63,13 @@ def execute(config: dict, golden_record: dict, dry_run: bool = False) -> dict:
             "detail": "Escalation delivered to Slack",
         }
     except requests.RequestException as exc:
-        logger.error("Slack escalation failed: %s", exc)
+        logger.error("Slack escalation failed: %s", describe(exc))
         return {
             "type": "slack_escalation",
             "success": False,
             "dry_run": False,
             "detail": "Slack escalation failed",
-            "error": str(exc)[:200],
+            "error": describe(exc),
         }
 
 

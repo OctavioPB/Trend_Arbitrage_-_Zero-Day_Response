@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import logging
 
+from kafka import KafkaConsumer
+
 logger = logging.getLogger(__name__)
 
 
@@ -64,3 +66,12 @@ def commit_offsets(
         topic,
         offsets,
     )
+
+
+def poll_for_assignment(consumer: KafkaConsumer, timeout_ms: int = 5000) -> None:
+    """Poll once so that Kafka assigns partitions, then step back over what was read.
+
+    The poll can already return messages. Without the seek they would never be processed.
+    """
+    for partition, messages in consumer.poll(timeout_ms=timeout_ms).items():
+        consumer.seek(partition, messages[0].offset)

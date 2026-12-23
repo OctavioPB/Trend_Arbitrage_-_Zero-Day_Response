@@ -14,9 +14,10 @@ import logging
 from datetime import datetime
 
 import psycopg2.extras
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
+from api.auth import require_scope
 from api.db import get_conn
 
 logger = logging.getLogger(__name__)
@@ -183,7 +184,9 @@ def _to_out(row: dict) -> ClusterOut:
 # ── Endpoints ─────────────────────────────────────────────────────────────────
 
 @router.get("", response_model=ClusterListOut)
-def list_clusters() -> ClusterListOut:
+def list_clusters(
+    _subject: str = Depends(require_scope("read:signals")),
+) -> ClusterListOut:
     ensure_table()
     with get_conn() as conn:
         with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
@@ -193,7 +196,10 @@ def list_clusters() -> ClusterListOut:
 
 
 @router.post("", response_model=ClusterOut, status_code=201)
-def create_cluster(body: ClusterIn) -> ClusterOut:
+def create_cluster(
+    body: ClusterIn,
+    _subject: str = Depends(require_scope("write:alerts")),
+) -> ClusterOut:
     ensure_table()
     _validate(body)
     with get_conn() as conn:
@@ -220,7 +226,11 @@ def create_cluster(body: ClusterIn) -> ClusterOut:
 
 
 @router.put("/{name}", response_model=ClusterOut)
-def update_cluster(name: str, body: ClusterIn) -> ClusterOut:
+def update_cluster(
+    name: str,
+    body: ClusterIn,
+    _subject: str = Depends(require_scope("write:alerts")),
+) -> ClusterOut:
     ensure_table()
     _validate(body)
     with get_conn() as conn:
@@ -252,7 +262,10 @@ def update_cluster(name: str, body: ClusterIn) -> ClusterOut:
 
 
 @router.delete("/{name}", status_code=204, response_model=None)
-def delete_cluster(name: str) -> None:
+def delete_cluster(
+    name: str,
+    _subject: str = Depends(require_scope("write:alerts")),
+) -> None:
     ensure_table()
     with get_conn() as conn:
         with conn.cursor() as cur:
@@ -265,7 +278,9 @@ def delete_cluster(name: str) -> None:
 
 
 @router.post("/reset", response_model=ClusterListOut)
-def reset_clusters() -> ClusterListOut:
+def reset_clusters(
+    _subject: str = Depends(require_scope("write:alerts")),
+) -> ClusterListOut:
     """Wipe all custom configs and restore the five built-in defaults."""
     ensure_table()
     with get_conn() as conn:

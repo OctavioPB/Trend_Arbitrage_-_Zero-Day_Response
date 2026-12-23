@@ -17,12 +17,14 @@ from pydantic import BaseModel
 from starlette.requests import Request
 
 from api.auth import (
+    _KEY_PREFIX_LEN,
+    ACCESS_TOKEN_EXPIRE_MINUTES,
     ADMIN_PASSWORD,
     ADMIN_USER,
-    ACCESS_TOKEN_EXPIRE_MINUTES,
+    DEMO_SCOPES,
     SCOPES,
-    _KEY_PREFIX_LEN,
     create_access_token,
+    demo_login_enabled,
     generate_api_key,
     require_scope,
 )
@@ -68,10 +70,18 @@ class ApiKeyCreated(ApiKeyResponse):
 # ── Endpoints ─────────────────────────────────────────────────────────────────
 
 
+@router.get("/options")
+def login_options() -> dict[str, bool]:
+    """Tell the login page which ways to sign in are available."""
+    return {"demo_login": demo_login_enabled()}
+
+
 @router.get("/demo-token", response_model=TokenResponse)
 def demo_token() -> TokenResponse:
-    """Return a JWT with all scopes for demo/preview access. No credentials required."""
-    token = create_access_token(subject="demo", scopes=list(SCOPES.keys()))
+    """Return a JWT without asking for credentials. Off unless DEMO_LOGIN_ENABLED=true."""
+    if not demo_login_enabled():
+        raise HTTPException(status_code=404, detail="Demo login is switched off")
+    token = create_access_token(subject="demo", scopes=DEMO_SCOPES)
     return TokenResponse(access_token=token, expires_in=ACCESS_TOKEN_EXPIRE_MINUTES * 60)
 
 
@@ -116,7 +126,7 @@ async def login(request: Request) -> TokenResponse:
 
 @router.get("/keys", response_model=list[ApiKeyResponse])
 def list_api_keys(
-    _subject: str = Depends(require_scope("write:alerts")),
+    _subject: str = Depends(require_scope("admin")),
 ) -> list[ApiKeyResponse]:
     """List all non-revoked API keys."""
     sql = """
@@ -136,7 +146,7 @@ def list_api_keys(
 @router.post("/keys", response_model=ApiKeyCreated, status_code=201)
 def create_api_key(
     body: ApiKeyCreate,
-    _subject: str = Depends(require_scope("write:alerts")),
+    _subject: str = Depends(require_scope("admin")),
 ) -> ApiKeyCreated:
     """Generate a new scoped API key. The plain key is shown once and never stored."""
     invalid = [s for s in body.scopes if s not in _VALID_SCOPES]
@@ -183,7 +193,7 @@ def create_api_key(
 @router.delete("/keys/{key_id}", status_code=204, response_model=None)
 def revoke_api_key(
     key_id: str,
-    _subject: str = Depends(require_scope("write:alerts")),
+    _subject: str = Depends(require_scope("admin")),
 ) -> None:
     """Revoke an API key by ID. Revoked keys return 401 on all subsequent requests."""
     with get_conn() as conn:

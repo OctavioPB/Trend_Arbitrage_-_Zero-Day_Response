@@ -85,6 +85,16 @@ if (-not $pythonExe) {
     Write-Ok "Python: $pythonExe"
 }
 
+# -- 4b. Python packages --------------------------------------------------------
+# Always run: it is quick when nothing changed, and new requirements are easy to miss.
+Write-Step "Checking Python packages..."
+& $pythonExe -m pip install -r "$ROOT\requirements.txt" --quiet --disable-pip-version-check
+if ($LASTEXITCODE -ne 0) {
+    Write-Fail "pip install failed. Check the output above."
+    Read-Host "Press Enter to exit"; exit 1
+}
+Write-Ok "Python packages ready"
+
 # -- 5. Docker Compose up ------------------------------------------------------
 Write-Step "Starting Docker Compose services..."
 docker compose up -d --remove-orphans
@@ -140,21 +150,9 @@ if ($LASTEXITCODE -ne 0) {
 }
 Write-Ok "Database schema up to date"
 
-# -- 8b. Verify uvicorn is installed -------------------------------------------
-$uvicornCheck = & $pythonExe -c "import uvicorn" 2>&1
-if ($LASTEXITCODE -ne 0) {
-    Write-Warn "uvicorn not found in venv. Installing requirements..."
-    & $pythonExe -m pip install -r "$ROOT\requirements.txt" --quiet
-    if ($LASTEXITCODE -ne 0) {
-        Write-Fail "pip install failed. Run: .venv\Scripts\pip install -r requirements.txt"
-        Read-Host "Press Enter to exit"; exit 1
-    }
-    Write-Ok "Requirements installed"
-}
-
 # -- 9. FastAPI window ---------------------------------------------------------
 Write-Step "Opening FastAPI window (port 8000)..."
-$apiCmd = "`$host.UI.RawUI.WindowTitle = 'TA -- FastAPI :8000'; Write-Host '  FastAPI + uvicorn' -ForegroundColor Cyan; & '$pythonExe' -m uvicorn api.main:app --host 0.0.0.0 --port 8000 --reload"
+$apiCmd = "`$host.UI.RawUI.WindowTitle = 'TA -- FastAPI :8000'; Write-Host '  FastAPI + uvicorn' -ForegroundColor Cyan; & '$pythonExe' -m uvicorn api.main:app --host 127.0.0.1 --port 8000 --reload"
 $apiEnc = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($apiCmd))
 Start-Process powershell.exe -WorkingDirectory "$ROOT" -ArgumentList "-NoExit", "-EncodedCommand", $apiEnc
 Write-Ok "FastAPI window opened"

@@ -1,4 +1,4 @@
-"""Deduplicator — filters raw events whose event_id already exists in enriched_signals."""
+"""Deduplicator — drops raw events that repeat or already exist in enriched_signals."""
 
 import logging
 import os
@@ -10,7 +10,7 @@ logger = logging.getLogger(__name__)
 
 
 def filter_new_events(events: list[dict]) -> list[dict]:
-    """Return only events whose event_id is not yet in the enriched_signals table.
+    """Return the first copy of each event that is not yet in enriched_signals.
 
     Uses a single batch query rather than one query per event.
     """
@@ -20,15 +20,16 @@ def filter_new_events(events: list[dict]) -> list[dict]:
     event_ids = [e["event_id"] for e in events]
     existing = _query_existing_ids(event_ids)
 
-    new_events = [e for e in events if e["event_id"] not in existing]
+    # dict keeps one entry per id; reversed so that the first copy wins.
+    unique = {e["event_id"]: e for e in reversed(events)}
+    new_events = [e for i, e in reversed(unique.items()) if i not in existing]
 
     duplicates = len(events) - len(new_events)
     if duplicates:
         logger.info(
-            "Deduplicated %d/%d events (%d already in DB)",
-            len(new_events),
-            len(events),
+            "Skipped %d of %d events (repeated or already in DB)",
             duplicates,
+            len(events),
         )
 
     return new_events

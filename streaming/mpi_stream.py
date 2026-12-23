@@ -39,7 +39,7 @@ from ingestion.config.kafka_config import (
 from predictive.arbitrage_gap import refresh_saturation
 from predictive.detection import evaluate_clusters
 from predictive.mpi_archiver import archive_results
-from streaming._offsets import commit_offsets, load_offsets
+from streaming._offsets import commit_offsets, load_offsets, poll_for_assignment
 
 logger = logging.getLogger(__name__)
 
@@ -144,7 +144,7 @@ class MPIStream:
     # ── Kafka helpers ──────────────────────────────────────────────────────────
 
     def _commit(self, consumer: KafkaConsumer, offsets: dict[TopicPartition, int]) -> None:
-        consumer.commit({tp: OffsetAndMetadata(o, None) for tp, o in offsets.items()})
+        consumer.commit({tp: OffsetAndMetadata(o, "", -1) for tp, o in offsets.items()})
         try:
             with psycopg2.connect(self._dsn) as conn:
                 commit_offsets(
@@ -167,7 +167,7 @@ class MPIStream:
             consumer_timeout_ms=-1,
         )
         consumer.subscribe([TOPIC_ENRICHED])
-        consumer.poll(timeout_ms=5000)
+        poll_for_assignment(consumer)
         self._seek_to_stored_offsets(consumer)
         return consumer
 

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 
 /**
  * Login page — POSTs OAuth2 form credentials to /auth/token, stores the JWT
@@ -9,6 +9,14 @@ export default function LoginPage({ onLogin }) {
   const [password, setPassword] = useState('');
   const [error, setError] = useState(null);
   const [loading, setLoading] = useState(false);
+  const [demoLogin, setDemoLogin] = useState(false);
+
+  useEffect(() => {
+    fetch('/auth/options')
+      .then((res) => (res.ok ? res.json() : {}))
+      .then((options) => setDemoLogin(options.demo_login === true))
+      .catch(() => {});
+  }, []);
 
   async function handleSubmit(e) {
     e.preventDefault();
@@ -106,7 +114,7 @@ export default function LoginPage({ onLogin }) {
                 {loading ? 'Signing in…' : 'Sign In'}
               </button>
 
-              <button
+              {demoLogin && <button
                 type="button"
                 onClick={async () => {
                   setError(null);
@@ -127,7 +135,7 @@ export default function LoginPage({ onLogin }) {
                 disabled={loading}
               >
                 Preview Demo — no login required
-              </button>
+              </button>}
             </form>
           </div>
         </div>

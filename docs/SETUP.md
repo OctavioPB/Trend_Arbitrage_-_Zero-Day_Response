@@ -8,6 +8,9 @@
 
 - Docker Desktop ≥ 4.x with Docker Compose v2
 - Python 3.11+
+- [Ollama](https://ollama.com) running on your machine, for the default local models:
+  `ollama pull qwen3:4b-instruct-2507-q4_K_M`, `ollama pull gemma4:26b-a4b-it-qat`, `ollama pull bge-m3`.
+  To use Claude instead, set `LLM_PROVIDER=anthropic` and `ANTHROPIC_API_KEY`
 
 ### Quickstart
 
@@ -16,7 +19,7 @@
 git clone https://github.com/OctavioPB/Trend_Arbitrage_-_Zero-Day_Response.git
 cd Trend_Arbitrage_-_Zero-Day_Response
 cp .env.example .env
-# Edit .env — at minimum set ANTHROPIC_API_KEY
+# Edit .env — at minimum set API_SECRET_KEY and API_ADMIN_PASSWORD
 
 # 2. Start infrastructure (Kafka, Postgres, Redis, Airflow)
 docker-compose up -d
@@ -39,7 +42,7 @@ curl http://localhost:8080/health        # Airflow webserver → {"status":"heal
 > **Port offsets:** this project uses non-default host ports to coexist with other
 > Docker projects. PostgreSQL is exposed on **5433** (not 5432) and Redis on **6380**
 > (not 6379). Internal Docker networking still uses the standard ports — only host
-> access differs.
+> access differs. Keep the `localhost` addresses in `.env`; containers get their own.
 
 ### Activate streaming mode (optional, recommended for sub-30 s latency)
 
@@ -78,7 +81,7 @@ node node_modules/vite/bin/vite.js
 ```
 
 > **Login credentials:** use the values of `API_ADMIN_USER` and `API_ADMIN_PASSWORD`
-> from your `.env` file. The API returns `422` if `API_ADMIN_PASSWORD` is not set —
+> from your `.env` file. The API returns `503` if `API_ADMIN_PASSWORD` is not set —
 > confirm the env-loading step ran before starting uvicorn.
 
 ## Service URLs
@@ -101,9 +104,13 @@ curl -X POST http://localhost:8000/auth/token \
   -H "Content-Type: application/x-www-form-urlencoded"
 
 # Use the token
-curl http://localhost:8000/mpi/clusters \
+curl http://localhost:8000/mpi \
   -H "Authorization: Bearer <token>"
 ```
+
+`DEMO_LOGIN_ENABLED=true` adds a "Preview Demo" button that signs in without a password. Demo visitors can view everything and load demo data, but cannot manage API keys or clear the database. It is off by default; do not use it on a shared network.
+
+Managing API keys and `DELETE /demo/reset` need the `admin` scope, which the admin login has. API keys created earlier do not have it.
 
 ## Configuration Without Code Deploy
 
