@@ -285,7 +285,7 @@ Each Golden Record carries an audience proxy with three components:
 
 **Urgency level:** The urgency classification of the signals contributing to this cluster. A "high" urgency cluster suggests breaking news dynamics — the audience may be time-constrained and looking for immediate solutions, which affects the tone and call-to-action of relevant ad copy.
 
-The audience proxy does not contain individual user data. It describes the market environment, not the individuals within it. This distinction is relevant from a data privacy perspective: the system does not collect, process, or store personally identifiable information about any individual user. It aggregates public discourse signals at the topic level.
+The audience proxy describes a market environment and is not a list of customers. It can, however, contain personal data: when posts from X contribute to a topic, the Golden Record lists the names of the accounts that wrote them. See Section 26 for the personal data the system stores.
 
 ---
 
@@ -529,7 +529,7 @@ Most data source APIs have free tiers sufficient for testing but impose per-requ
 MPI measures what is currently happening in public discourse, not what will happen next. A high MPI score on "ai-chips" means many sources are currently discussing AI chip supply constraints — it does not mean that supply constraints will worsen, or that the market will respond in any particular way.
 
 **This system does not identify individual consumers:**  
-The system processes aggregate public discourse. It does not collect, store, or process personally identifiable information about any individual user. Audience proxies describe a context, not a person.
+The system measures topics. It does not build profiles of individuals or try to link an account to a real person. It does store personal data that appears in public posts, as described in Section 26.
 
 **This system does not create advertising creative:**  
 Playbooks generate content briefs (structured descriptions of the topic, audience, and recommended messaging angles), but they do not write ad copy or design visual assets. Those remain human-authored.
@@ -549,6 +549,9 @@ The system detects trends in public discourse but does not observe competitor ad
 ---
 
 ## 26. Risk Considerations
+
+**Personal data:**  
+The database stores the text, the link and the author's account name of each collected post, and Golden Records can list X account names. Posts can also mention other people. This information is public, but privacy laws and each platform's terms still apply to it. With the default local models, post text is not sent to an external AI service; if Claude is configured, it is. The system has no automatic deletion of old posts and no process for handling a person's request to delete their data. Both should be defined before collecting real data at scale.
 
 **Data source reliability:**  
 The system's signal quality depends on the quality and availability of the data sources it consumes. API outages, rate limiting, or changes to a platform's API terms of service can reduce signal volume for affected sources. The MPI calculation is designed to degrade gracefully — fewer signals produce lower MPI scores rather than erroneous scores, which has the conservative effect of reducing campaign activation rather than producing false positives.

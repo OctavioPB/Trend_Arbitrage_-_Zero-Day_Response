@@ -321,7 +321,7 @@ Storing and indexing the first 12 characters of the key (`key_prefix`) allows th
 SHA-256 is a fast hash. A GPU can compute billions of SHA-256 hashes per second, making offline brute-force attacks against a leaked hash database feasible. bcrypt is deliberately slow (a single bcrypt verification takes ~100ms). Combined with its built-in salt, this makes offline attacks computationally infeasible even with modern hardware.
 
 **The `/auth/demo-token` endpoint:**
-A no-credential endpoint issues a full-scope JWT for demonstration purposes. This is an intentional design choice to allow the dashboard to demonstrate live data without requiring the viewer to know the admin password. In a production system, this endpoint would either be disabled or issue a restricted read-only token.
+A no-credential endpoint issues a JWT for demonstrations, so a viewer can see the dashboard without the admin password. It is off by default and answers 404 unless `DEMO_LOGIN_ENABLED=true`. Its token has every scope except `admin`: a demo visitor can view data, load demo data, and change alert rules, clusters and labels, but cannot manage API keys or delete all data. It should stay off on any shared network.
 
 ---
 
@@ -624,10 +624,10 @@ The demo mode allows a viewer to experience the full dashboard — with live dat
 The initial implementation set `authToken = '__demo__'` and bypassed all authenticated API calls. The dashboard showed no data because the WebSocket required a valid JWT and `/segments` returned 401 without an Authorization header.
 
 **Revised design:**
-`GET /auth/demo-token` issues a real JWT with all scopes. The demo button calls this endpoint and stores the returned token in sessionStorage. From that point forward, the demo session is indistinguishable from a real authenticated session at the application level.
+When `DEMO_LOGIN_ENABLED=true`, `GET /auth/demo-token` issues a real JWT with every scope except `admin`. The demo button appears only in that case, calls this endpoint and stores the returned token in sessionStorage. The session then works like any other, within those scopes. The first version was always on and granted every scope, so anyone who could reach the API had full access; this was corrected in December 2026.
 
 **Why a server-issued token over a hardcoded fake token:**
-A hardcoded fake token can be mistakenly reused. A server-issued token has a 30-minute expiry enforced by the JWT verification logic, and it can be revoked by rotating `API_SECRET_KEY`. The server also controls which scopes are granted to demo tokens, making it easy to restrict demo access to read-only in the future.
+A hardcoded fake token can be mistakenly reused. A server-issued token has a 30-minute expiry enforced by the JWT verification logic, and it can be revoked by rotating `API_SECRET_KEY`. The server also controls which scopes are granted to demo tokens, which is how the `admin` scope is withheld.
 
 **Synthetic data seeding via `POST /demo/seed`:**
 The seed endpoint generates configurable synthetic signals across all active topic clusters and inserts them into the real `enriched_signals` and `golden_records` tables. The heatmap and segments sidebar then show this data exactly as they would show real data — there is no special "demo data path" in the rendering code.
@@ -763,17 +763,17 @@ FastAPI automatically returns 422 Unprocessable Entity for request bodies that f
 | Session tokens in sessionStorage | Not localStorage | Cleared on tab close; tab-isolated |
 | WebSocket JWT in query param | Browser API limitation | Mitigated by short expiry |
 | CORS `allow_origins=["*"]` | Development setting | Must be restricted in production |
-| Demo token full-scope | Intentional for demo | Should be read-only in production |
+| Demo login | Off by default; no `admin` scope | Keep it off on shared networks |
 
 ---
 
 ## 34. Decisions Not Made — Deliberate Omissions
 
 **No rate limiting on `/auth/demo-token`:**
-This endpoint is intentionally unrestricted because it is used in demo contexts where the API is started fresh and rate limit state in Redis is empty. Adding rate limiting here would require Redis to be running, creating a hard dependency that breaks the demo flow when Redis is temporarily unavailable.
+This endpoint has no rate limit, but it is off by default. When switched on, it is used in demo contexts where the API is started fresh and rate limit state in Redis is empty. Adding rate limiting here would require Redis to be running, creating a hard dependency that breaks the demo flow when Redis is temporarily unavailable.
 
 **No soft delete on `enriched_signals`:**
-Signals are physically deleted by `POST /demo/reset`. The audit trail for signals is maintained by the `mpi_history` table (which archives MPI scores) and Kafka (which retains raw events for 168 hours). Physical deletion keeps the `enriched_signals` table small and queries fast.
+Signals are physically deleted by `DELETE /demo/reset`, which requires the `admin` scope. The audit trail for signals is maintained by the `mpi_history` table (which archives MPI scores) and Kafka (which retains raw events for 168 hours). Physical deletion keeps the `enriched_signals` table small and queries fast.
 
 **No API versioning:**
 Discussed in Section 11. Appropriate for a single-client system; would be required before exposing the API to third-party consumers.
