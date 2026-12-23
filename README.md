@@ -8,7 +8,7 @@
 ![React](https://img.shields.io/badge/React-003366?style=flat-square)
 ![Kafka](https://img.shields.io/badge/Kafka-003366?style=flat-square)
 ![Airflow](https://img.shields.io/badge/Airflow-003366?style=flat-square)
-![Claude](https://img.shields.io/badge/Claude-003366?style=flat-square)
+![Ollama](https://img.shields.io/badge/Ollama-003366?style=flat-square)
 ![License: All rights reserved](https://img.shields.io/badge/license-All%20rights%20reserved-555555?style=flat-square)
 
 A real-time platform for marketing teams. It watches news, social networks and competitors, measures when interest in a topic is accelerating, and prepares an audience brief that can be sent to ad platforms.
@@ -44,12 +44,12 @@ It can work in five-minute batches or as a continuous stream designed to react i
 
 ## Quick start
 
-You need Docker, Python 3.11+, Node.js and an Anthropic API key. On Windows, after completing [Setup](docs/SETUP.md) once:
+You need Docker, Python 3.11+, Node.js and [Ollama](https://ollama.com) with the local models listed in Setup. Claude is an optional alternative that needs an Anthropic API key. On Windows, after completing [Setup](docs/SETUP.md) once:
 
 ```powershell
 git clone https://github.com/OctavioPB/Trend_Arbitrage_-_Zero-Day_Response.git
 cd Trend_Arbitrage_-_Zero-Day_Response
-copy .env.example .env     # set ANTHROPIC_API_KEY
+copy .env.example .env     # set API_SECRET_KEY and API_ADMIN_PASSWORD
 .\demo.ps1
 ```
 
@@ -57,7 +57,7 @@ The dashboard opens at `http://localhost:3000`.
 
 ## Built with
 
-Python · FastAPI · React · Apache Kafka · Apache Airflow · PostgreSQL · Redis · Claude
+Python · FastAPI · React · Apache Kafka · Apache Airflow · PostgreSQL · Redis · Ollama (Qwen, Gemma)
 
 ## Status and limits
 

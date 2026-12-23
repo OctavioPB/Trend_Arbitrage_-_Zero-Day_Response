@@ -11,7 +11,7 @@
 2. [System Architecture](#2-system-architecture)
 3. [Message Broker — Apache Kafka](#3-message-broker--apache-kafka)
 4. [Pipeline Orchestration — Apache Airflow](#4-pipeline-orchestration--apache-airflow)
-5. [LLM Integration — Anthropic Claude](#5-llm-integration--anthropic-claude)
+5. [LLM Integration — Local Models, Claude Optional](#5-llm-integration--local-models-claude-optional)
 6. [Relational Database — PostgreSQL](#6-relational-database--postgresql)
 7. [Database Schema Design](#7-database-schema-design)
 8. [Database Migrations — Alembic](#8-database-migrations--alembic)
@@ -132,7 +132,7 @@ Prefect is a modern alternative with a cleaner Python API and a cloud-hosted orc
 **Semantic Enrichment DAG (every 5 minutes):**
 The pipeline is split into five tasks: `consume_raw → deduplicate → classify → write_db → publish_enriched`. Each task is isolated so that a failure in LLM classification does not prevent deduplication results from being committed. Kafka consumer offsets are committed only after `write_db` succeeds, ensuring that no signal is lost or double-counted on a retry.
 
-**Batch size is configurable via `ETL_KAFKA_BATCH_SIZE` (default 100):** Larger batches reduce the number of LLM API calls (Claude API charges per token and per request), but increase the window of data loss on failure. 100 signals per batch represents a practical balance for a 5-minute schedule on a modest API tier.
+**Batch size is configurable via `ETL_KAFKA_BATCH_SIZE` (default 100):** Larger batches mean fewer Kafka reads, but more signals to process again after a failure. 100 signals per batch is a practical balance for a 5-minute schedule.
 
 **Golden Record DAG (every 5 minutes):**
 MPI computation, archiving, golden record creation, alert dispatch, and audience sync are separate tasks because they have different failure semantics. A failure in audience sync (an external API call to Google Ads) should not roll back the MPI computation or the golden record creation. Each task is wrapped individually so that DAG success does not depend on every downstream platform being available.
@@ -142,24 +142,27 @@ Weekly is sufficient because ad performance data (CTR, conversions) requires at 
 
 ---
 
-## 5. LLM Integration — Anthropic Claude
+## 5. LLM Integration — Local Models, Claude Optional
 
-### Decision: Claude API via Anthropic SDK, `claude-sonnet-4-20250514`, Max 512 Tokens
+### Decision: Qwen Classifies, Gemma Verifies, Both Through Ollama; Claude Behind the Same Interface
 
 **Why LLM classification over keyword matching or a fine-tuned classifier:**
-Keyword matching produces brittle rules that require constant maintenance. "GPU shortage" matches an article about semiconductors but also a gaming forum post. A traditional fine-tuned classifier (e.g., BERT) requires labeled training data, a training pipeline, and periodic retraining as language evolves. Claude understands semantics and context without any labeled examples, and can be prompted to return structured JSON output directly, eliminating a separate parsing step.
+Keyword matching produces brittle rules that require constant maintenance. "GPU shortage" matches an article about semiconductors but also a gaming forum post. A traditional fine-tuned classifier (e.g., BERT) requires labeled training data, a training pipeline, and periodic retraining as language evolves. A language model reads the text in context without labeled examples and can return structured JSON directly.
 
-**Why Claude over OpenAI GPT-4:**
-Claude's system prompt adherence is stronger for structured output tasks, making it more reliable for returning consistent JSON classification results. The `claude-sonnet-4` model provides GPT-4-level reasoning at lower latency and cost than GPT-4o. Anthropic's rate limits are generous enough to support the 100-signal batch size at the 5-minute schedule.
+**Why local models by default:**
+There is no fee per call and post text stays on the machine. The first version used `claude-sonnet-4-20250514`, which Anthropic retired on 2026-06-15; from then on its calls would fail. Model names are now configuration (`LLM_CLASSIFIER_MODEL`, `LLM_VERIFIER_MODEL`), and `LLM_PROVIDER=anthropic` switches to Claude with the model in `LLM_MODEL`.
 
-**Why `max_tokens=512`:**
-The classification task requires only a short structured response: category, sentiment, urgency, confidence score, and a brief reasoning field. 512 tokens is sufficient for this and prevents runaway outputs from consuming token quota unexpectedly.
+**Why two models:**
+Qwen3 4B fits in 8 GB of video memory and reads every signal. Gemma 4 26B is slower, so it reads only the topics that raised an alert. The two are not loaded at the same time.
 
-**Why batch classification:**
-LLM API calls have fixed per-request overhead (connection setup, token counting, streaming overhead). Classifying 100 signals in a single batch prompt is dramatically cheaper in both latency and cost than 100 individual calls. The batch is assembled as a JSON array in the prompt, and Claude returns a corresponding array of classification objects.
+**Why `LLM_MAX_TOKENS=512`:**
+The classification task requires only a short structured response. 512 tokens is sufficient for this and prevents runaway outputs.
 
-**Why Tenacity for retries:**
-The Anthropic API enforces rate limits and occasionally returns transient 529 errors under high load. Tenacity's `retry` decorator with exponential backoff (`wait_exponential(multiplier=1, min=4, max=60)`) handles these automatically without cluttering the business logic. A bare `try/except` with `time.sleep()` would require manual state management for retry count and delay.
+**Why one signal per call:**
+Each signal is classified separately and concurrently, with `OLLAMA_MAX_PARALLEL` limiting the load on a local model. One bad response then affects one signal, and text in one post cannot influence the classification of another.
+
+**Failures and retries:**
+Responses are validated against a schema. Rate limits from the Claude API are retried with exponential backoff, and Ollama server errors are retried once. A classification that still fails is stored as `failed` and tried again later. It is never recorded as noise.
 
 ---
 
@@ -398,15 +401,18 @@ The Market Pressure Index is the central quantitative output of the system. It m
 **Formula:**
 
 ```
-volume_score    = (Σ source_weight[s] × signal_count[s]) / baseline_avg
-velocity_score  = max(0, (signals_last_15min / signals_prev_15min) − 1)
-sentiment_score = positive_signals / (positive_signals + negative_signals)
+volume_score    = min((Σ source_weight[s] × signal_count[s]) / baseline_avg, 1)
+velocity_score  = clamp((signals_last_15min / signals_prev_15min) − 1, 0, 1)
+sentiment_score = positive_signals / all_signals
 
-MPI = min(volume_score × 0.7 + sentiment_score × 0.3, 1.0)
+MPI = volume_score × 0.40 + velocity_score × 0.35 + sentiment_score × 0.25
 ```
 
-**Component Weights (0.7 volume, 0.3 sentiment):**
-Volume is weighted higher because it reflects the raw scale of market activity — how many independent signals are reporting on a topic. Sentiment without volume is noise (one very positive tweet does not constitute market pressure). Volume without sentiment can still indicate pressure (even predominantly negative signals mean the topic is being heavily discussed, which drives ad relevance). The 70/30 split reflects this asymmetry.
+**Component Weights (0.40 volume, 0.35 velocity, 0.25 sentiment):**
+Volume reflects the scale of market activity, velocity whether it is accelerating, and sentiment its tone. Volume weighs most because one very positive tweet does not constitute market pressure; velocity comes next because the system looks for topics that are starting to rise. The weights are judgments, not fitted values, and live in `config/mpi_weights.json`.
+
+**Known weakness:**
+In simulations with no real trend, the MPI at 0.72 raised 20 to 37 false alerts per topic per day. A sequential detector (CUSUM) runs beside it in shadow mode and raised fewer than one. See the [thesis](thesis/Thesis.pdf), chapters 9 and 10.
 
 **Source Weights (`config/source_weights.json`):**
 
@@ -422,7 +428,7 @@ Volume is weighted higher because it reflects the raw scale of market activity �
 These weights are stored in an external JSON file (not hardcoded) so they can be updated by the weekly calibration DAG without a deployment.
 
 **5-Minute Time Buckets:**
-The heatmap X-axis is topic cluster, Y-axis is 5-minute time bucket. This resolution provides enough granularity to distinguish a sudden 15-minute spike from a sustained hour-long trend, while remaining readable as a grid in the dashboard.
+The heatmap X-axis is topic cluster, Y-axis is 5-minute time bucket. Each cell shows the MPI at the end of its bucket, computed by the same function that detection uses. This resolution provides enough granularity to distinguish a sudden 15-minute spike from a sustained hour-long trend, while remaining readable as a grid in the dashboard.
 
 **Only `opportunity` and `threat` categories included:**
 Signals classified as `noise` (irrelevant, off-topic, or ambiguous) are excluded from the MPI calculation. Including noise would dilute the volume score for high-signal clusters.
@@ -454,19 +460,19 @@ A signal can be `positive` in sentiment but `threat` in category. Example: a new
 - Generalizes to new topic clusters without retraining.
 - Returns structured JSON output natively.
 
-The trade-off is cost and latency. Each batch of 100 signals consumes approximately 50,000 input tokens and 5,000 output tokens. This cost is accepted because accurate classification is the core differentiator of the system.
+The trade-off is latency: a local model classified about 1,800 signals per hour in a small test. With Claude, the trade-off is also a fee per call. This is accepted because accurate classification is the core differentiator of the system.
 
 ---
 
 ## 18. Golden Record Generation Logic
 
-### Decision: 0.72 MPI Threshold, 4-Hour TTL, Audience Proxy as JSONB
+### Decision: 0.72 MPI Threshold, Velocity-Based TTL, Audience Proxy as JSONB
 
 **Why 0.72 as the default threshold:**
-0.72 represents the inflection point identified during initial calibration where the signal-to-noise ratio of downstream campaigns became economically positive (CTR exceeded `POSITIVE_CTR_THRESHOLD=0.015`). It is configurable via `MPI_THRESHOLD` environment variable and the weekly calibration DAG can propose updates to this value.
+0.72 is an initial value chosen by judgment. It has not been calibrated with campaign results, because no campaign has been run. It is configurable via the `MPI_THRESHOLD` environment variable, and the weekly calibration DAG can propose updates once performance data exists.
 
-**Why 4-hour TTL on golden records:**
-Market pressure is transient. A topic cluster that was generating high MPI at 10:00 AM may have faded by 18:00. Golden records automatically expire after 4 hours, forcing the system to revalidate that the signal is still strong before acting on it. The dashboard's segment sidebar only shows non-expired records.
+**Why the TTL depends on velocity:**
+Market pressure is transient. A topic cluster that was generating high MPI at 10:00 AM may have faded by 18:00. Golden records expire after 8 hours for the slowest topics and after 1 hour for the fastest, on the untested assumption that what rises quickly also fades quickly. This forces the system to revalidate that the signal is still strong before acting on it. The dashboard's segment sidebar only shows non-expired records.
 
 **Why JSONB for `audience_proxy`:**
 The audience proxy bundles targeting parameters (source distribution, topic tags, urgency level) into a single queryable field. The schema of these parameters may evolve — adding a new source type or a new urgency level should not require a schema migration. JSONB allows the structure to evolve while preserving query capability.
@@ -773,7 +779,7 @@ Signals are physically deleted by `POST /demo/reset`. The audit trail for signal
 Discussed in Section 11. Appropriate for a single-client system; would be required before exposing the API to third-party consumers.
 
 **No prompt caching:**
-Claude supports prompt caching to reduce token costs for repeated system prompts. This optimization was not implemented because the enrichment batch is the dominant cost driver, and the current API spend is within budget. Prompt caching would be the highest-ROI optimization for a production deployment at scale.
+When Claude is configured, prompt caching could reduce token costs for the repeated system prompt. It is not needed with the default local models, which have no fee per token.
 
 **No TLS in development:**
 All services communicate over plain HTTP within the Docker network. TLS between internal services adds certificate management overhead that is not justified in a development environment. In production, TLS is terminated at the load balancer / reverse proxy layer (e.g., Nginx with Let's Encrypt certificates), and internal service communication can remain plain HTTP within a private network.
@@ -786,13 +792,13 @@ All services communicate over plain HTTP within the Docker network. TLS between 
 |----------|--------|-------------|-------------------|
 | Message broker | Kafka | RabbitMQ | Durable log, replay, fan-out |
 | Orchestrator | Airflow | Prefect | Industry standard, portfolio value |
-| LLM | Claude Sonnet 4 | GPT-4o | Better structured output, cost |
+| LLM | Local Qwen + Gemma (Claude optional) | Claude API only | No fee per call; text stays on the machine |
 | Database | PostgreSQL 16 | MySQL, MongoDB | JSONB, arrays, MVCC, extensions |
 | API framework | FastAPI | Flask, Django | Async, Pydantic validation, OpenAPI |
 | Auth tokens | JWT (HS256) | Session cookies | Stateless, scalable, standard |
 | API key storage | bcrypt hash | SHA-256 | GPU-resistant, salted |
 | Rate limiting | Fixed-window | Sliding-window | Simpler, memory-efficient |
-| MPI weights | 0.7 volume / 0.3 sentiment | Equal weighting | Volume is primary pressure indicator |
+| MPI weights | 0.40 volume / 0.35 velocity / 0.25 sentiment | Equal weighting | Volume is primary pressure indicator |
 | Frontend | React + Vite | Next.js, Vue | SPA is sufficient; Vite speed |
 | State management | React hooks | Redux, Zustand | Single-user app; minimal state |
 | Token storage | sessionStorage | localStorage | Expires on tab close |

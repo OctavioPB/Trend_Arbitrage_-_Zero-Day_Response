@@ -42,7 +42,7 @@
 
 Trend Arbitrage & Zero-Day Response is a software system that monitors public discourse across six data sources — news publications, LinkedIn, Reddit, Twitter, RSS feeds, and web scrapers — identifies topic areas generating unusually high attention, and initiates advertising responses on Google Ads and Meta within minutes of detecting that attention.
 
-The system does not predict future market movements. It measures what is already happening, classifies whether it represents an opportunity or a threat, quantifies how much pressure a topic is generating, and surfaces the result as an actionable segment for advertising platforms when the pressure crosses a calibrated threshold.
+The system does not predict future market movements. It measures what is already happening, classifies whether it represents an opportunity or a threat, quantifies how much pressure a topic is generating, and surfaces the result as an actionable segment for advertising platforms when the pressure crosses a configurable threshold.
 
 The name reflects two operating principles. **Trend arbitrage** refers to the act of acting on a trend before it is widely recognized, capturing a window of lower-cost advertising inventory before competition for that audience intensifies. **Zero-day response** refers to the operational target: executing a campaign response on the same day a trend is detected, rather than the following day or week after it has been processed through a standard planning cycle.
 
@@ -97,7 +97,7 @@ A **market signal** in this system is any piece of published text — a news art
 
 Signals are not inherently meaningful in isolation. A single tweet mentioning "GPU shortage" could be an industry analyst, a frustrated gamer, or an automated news aggregator. What matters is the aggregate: when 200 independent signals from multiple distinct sources all reference GPU supply constraints within a 60-minute window, that is evidence of real market attention.
 
-Each signal is processed by an LLM (Claude, Anthropic's language model) and classified along three dimensions:
+Each signal is processed by a language model and classified along three dimensions. By default the model is Qwen, which runs on the operator's own machine; a second local model, Gemma, checks each topic that raises an alert. Claude can be used instead through configuration.
 
 **Category — what type of business event does this represent?**
 - **Opportunity**: The signal indicates a positive market development that a business could capitalize on (demand increase, competitor failure, new market opening)
@@ -185,17 +185,19 @@ The term "pressure" is used deliberately. Pressure, in the physical sense, is a 
 
 **The three components of MPI:**
 
-**Volume (weighted 70%):**  
-The count of signals within the measurement window, adjusted by the credibility weight of each source. A news article from a major publication counts for more than a tweet, reflecting the editorial processes involved. Volume is the primary component because it represents the scale of market attention. A topic discussed by 500 independent sources is more significant than a topic discussed by 50, regardless of how the 50 sources feel about it.
+**Volume (weighted 40%):**  
+The count of signals within the measurement window, adjusted by the credibility weight of each source and divided by the topic's usual count, up to a maximum of 1. A news article counts for more than a tweet, reflecting the editorial processes involved.
 
-**Sentiment (weighted 30%):**  
-The proportion of signals expressing a positive view. Sentiment is a secondary component because it modifies volume without overriding it. A topic generating 500 signals with 80% positive sentiment scores higher than a topic generating 500 signals with 20% positive sentiment, all else equal. However, a topic with only 10 signals but 100% positive sentiment scores lower than a topic with 200 signals and 60% positive sentiment — volume matters more.
+**Velocity (weighted 35%):**  
+The growth in signal count over the last 15 minutes compared with the 15 minutes before, limited to between 0 and 1. A topic that received 5 signals in the previous 15 minutes and 15 in the current 15 minutes has tripled, which gives the maximum velocity score. Velocity distinguishes an emerging trend (rising signal count) from an established discussion (stable signal count) and from a fading story (declining signal count).
 
-**Velocity (embedded in computation):**  
-The rate at which signal count is accelerating. A topic that received 5 signals in the previous 15 minutes and 15 signals in the current 15 minutes has a velocity ratio of 3.0, indicating rapid acceleration. Velocity distinguishes an emerging trend (rising signal count) from an established discussion (stable signal count) and from a fading story (declining signal count).
+**Sentiment (weighted 25%):**  
+The proportion of signals expressing a positive view. As a consequence, a topic with only negative signals cannot score above 0.75.
+
+These weights are stored in `config/mpi_weights.json` and can be changed without a code deploy.
 
 **The 0.72 threshold:**  
-The system creates an actionable segment (Golden Record) only when MPI exceeds 0.72. This threshold was determined by examining historical campaign performance data: campaigns activated when MPI exceeded 0.72 achieved a click-through rate of at least 1.5% (the minimum acceptable performance benchmark), while campaigns activated at lower MPI scores fell below this threshold on average. The threshold is not static — the weekly calibration cycle reassesses it based on ongoing performance data.
+By default, the system creates an actionable segment (Golden Record) only when MPI reaches 0.72. This is an initial value chosen by judgment. It has not been derived from campaign results, because no campaign has been run. In simulations with no real trend, this threshold produced 20 to 37 false alerts per topic per day, so it should be reviewed with real data before any automated spending (see the [thesis](thesis/Thesis.pdf), chapter 9). The weekly calibration cycle can propose a different value once performance data exists.
 
 **The score is capped at 1.0:**  
 Without a cap, a major news event could produce MPI scores in the hundreds, making the threshold meaningless. Capping at 1.0 normalizes the score to a fixed range and preserves the interpretability of the 0.72 boundary regardless of the absolute volume of signals.
@@ -251,9 +253,9 @@ Each Golden Record contains:
 - **Signal count:** The number of independent signals that contributed (e.g., 42)
 - **Audience proxy:** A set of targeting parameters describing the characteristics of the audience most likely to be engaging with this topic (see Section 14)
 - **Recommended action:** A text description of the suggested campaign response, generated based on the cluster's MPI score and urgency
-- **Expiry:** A timestamp four hours from creation, after which the record is no longer active
+- **Expiry:** A timestamp between one and eight hours from creation, after which the record is no longer active
 
-The four-hour expiry reflects the transient nature of market pressure. A topic cluster generating MPI 0.87 at 10:00 AM may have cooled to MPI 0.45 by 18:00, as the news cycle moves on. Automatically expiring Golden Records forces the system to revalidate that the topic is still generating pressure before any long-running campaign continues to draw budget against it.
+The expiry depends on velocity: eight hours for a slow-moving topic, down to one hour for the fastest. It reflects the transient nature of market pressure, on the assumption that what rises quickly also fades quickly; that assumption has not been tested yet. A topic cluster generating MPI 0.87 at 10:00 AM may have cooled to MPI 0.45 by 18:00, as the news cycle moves on. Automatically expiring Golden Records forces the system to revalidate that the topic is still generating pressure before any long-running campaign continues to draw budget against it.
 
 ---
 
@@ -341,13 +343,13 @@ The following describes, without technical detail, what happens from the moment 
 Six data connectors (news API, LinkedIn, Reddit API, Twitter API, RSS parsers, web scrapers) continuously collect published text. Each item is tagged with its source and collection timestamp and placed into an incoming queue.
 
 **Step 2 — Semantic enrichment**  
-Every five minutes, a batch of collected items (up to 100) is sent to an LLM for classification. Each item is assigned a category (opportunity, threat, or noise), a sentiment (positive, negative, or neutral), an urgency level (high, medium, or low), and a confidence score. Items classified as noise are excluded from further processing but retained for audit purposes.
+Every five minutes, a batch of collected items (up to 100) is classified by the language model, one item at a time. Each item is assigned a category (opportunity, threat, or noise), a sentiment (positive, negative, or neutral), an urgency level (high, medium, or low), and a confidence score. Items classified as noise are excluded from further processing but retained for audit purposes.
 
 **Step 3 — MPI computation**  
 The classified signals are aggregated by topic cluster and time bucket. For each cluster, the volume, velocity, and sentiment components are computed and combined into a single MPI score. Scores below 0.72 are recorded but do not trigger actions. Scores at or above 0.72 proceed to Step 4.
 
 **Step 4 — Golden Record creation**  
-For each cluster that has crossed the 0.72 threshold, the system creates a Golden Record: a structured object containing the MPI score, signal count, audience proxy, recommended action text, and a four-hour expiry timestamp. The Golden Record is stored in the database and visible on the dashboard's segment sidebar.
+For each cluster that has crossed the 0.72 threshold, the system creates a Golden Record: a structured object containing the MPI score, signal count, audience proxy, recommended action text, and an expiry timestamp between one and eight hours away, depending on velocity. The Golden Record is stored in the database and visible on the dashboard's segment sidebar.
 
 **Step 5 — Playbook evaluation**  
 The playbook engine checks each active playbook against the new Golden Record. For each matching playbook, the cooldown period is checked. If the playbook has not fired recently for this cluster, the action chain executes: bid adjustments are submitted to ad platforms, content briefs are posted to webhooks, and Slack escalations are sent.
@@ -477,11 +479,12 @@ The MPI threshold (0.72) and source weights (`config/source_weights.json`) are g
 
 **Infrastructure (automated via Docker Compose):**
 - A machine with Docker installed and at least 8GB of RAM available for containers
-- Outbound internet access for LLM API calls and ad platform API calls
+- Outbound internet access for data source and ad platform API calls
+- [Ollama](https://ollama.com) with the default local models, and a graphics card able to run them (developed on one with 8GB of memory)
 - Sufficient disk space for Kafka log retention (168 hours, volume scales with signal ingestion rate)
 
 **External service credentials (configured via `.env` file):**
-- Anthropic API key (for LLM signal classification)
+- Anthropic API key (optional, required only to use Claude instead of the local models)
 - Google Ads API credentials (optional, required only for bid adjustment integration)
 - Meta Ads API credentials (optional, required only for Meta campaign integration)
 - Data source credentials as needed (Reddit API, Twitter API, NewsAPI, LinkedIn API)
@@ -504,10 +507,10 @@ The MPI threshold (0.72) and source weights (`config/source_weights.json`) are g
 
 ## 24. Costs and Cost Drivers
 
-The system's variable operating costs are dominated by two categories: LLM inference and advertising spend.
+The system's variable operating costs are dominated by two categories: data source access and advertising spend.
 
 **LLM inference cost:**  
-Every signal batch processed by Claude (up to 100 signals per batch, every 5 minutes in batch mode) consumes approximately 50,000 input tokens and 5,000 output tokens. At Claude Sonnet 4 pricing, a continuous 24-hour operation processes approximately 288 batches, consuming approximately 14.4 million input tokens and 1.44 million output tokens per day. Operators should review Anthropic's current pricing and monitor usage through the Anthropic console. Streaming mode (sub-30-second processing) increases LLM costs by processing smaller batches more frequently.
+With the default local models there is no fee per call; the cost is the hardware and its electricity. Speed is the limit instead: in a small test, the classifier handled about 1,800 signals per hour. If the system is configured to use Claude, every signal becomes a paid API call, and operators should review Anthropic's current pricing and monitor usage through the Anthropic console.
 
 **Advertising spend:**  
 Bid adjustments executed by the playbook engine increase the bids on configured campaigns. The magnitude of spend impact depends on the configured bid adjustment percentage and the base campaign budget. An operator should configure bid adjustment limits in their Google Ads and Meta campaigns to prevent the system from adjusting bids beyond intended ranges.
@@ -532,13 +535,13 @@ The system processes aggregate public discourse. It does not collect, store, or 
 Playbooks generate content briefs (structured descriptions of the topic, audience, and recommended messaging angles), but they do not write ad copy or design visual assets. Those remain human-authored.
 
 **This system does not guarantee campaign performance:**  
-The 0.72 MPI threshold is associated with a higher historical CTR, but this is a statistical tendency, not a guarantee. Individual campaigns may underperform even when activated against a high-MPI Golden Record, because ad performance depends on many factors beyond topic relevance (creative quality, bidding competition, landing page experience, audience fatigue).
+The 0.72 MPI threshold is an initial setting, not evidence of performance: no campaign has been run with this system. Campaigns may underperform even when activated against a high-MPI Golden Record, because ad performance depends on many factors beyond topic relevance (creative quality, bidding competition, landing page experience, audience fatigue).
 
 **This system does not replace a media strategy:**  
 The system identifies when to act and where to direct advertising resources. It does not determine the overall media mix, the brand positioning, the budget allocation across channels, or the long-term campaign strategy. These remain decisions for a marketing leadership team.
 
-**This system processes only English-language signals:**  
-The LLM classifier is configured for English-language text. Signals in other languages are not classified accurately and may produce incorrect category or sentiment assignments.
+**Language coverage is limited:**  
+The classifier has been tried only on a small set of English and Spanish examples written for testing. Accuracy on real posts, and in other languages, has not been measured.
 
 **This system does not model competitive response:**  
 The system detects trends in public discourse but does not observe competitor advertising activity, bid prices, or campaign targeting. The trend arbitrage window is estimated based on typical market dynamics; the actual window in a specific market depends on competitive dynamics that are not directly observable.
@@ -551,10 +554,10 @@ The system detects trends in public discourse but does not observe competitor ad
 The system's signal quality depends on the quality and availability of the data sources it consumes. API outages, rate limiting, or changes to a platform's API terms of service can reduce signal volume for affected sources. The MPI calculation is designed to degrade gracefully — fewer signals produce lower MPI scores rather than erroneous scores, which has the conservative effect of reducing campaign activation rather than producing false positives.
 
 **LLM classification accuracy:**  
-The Claude LLM classifier assigns categories and sentiments based on the meaning of the text. Occasional misclassification is unavoidable. The confidence score attached to each classification provides a quality signal; operators can configure the system to exclude low-confidence signals from MPI computation if misclassification is a concern. The LLM does not have access to context beyond the text of the individual signal and its recent context window.
+The language model assigns categories and sentiments based on the meaning of the text. Occasional misclassification is unavoidable. The confidence score attached to each classification provides a quality signal; operators can configure the system to exclude low-confidence signals from MPI computation if misclassification is a concern. The LLM does not have access to context beyond the text of the individual signal and its recent context window.
 
-**Threshold drift:**  
-The 0.72 MPI threshold is calibrated against historical performance data. If market dynamics shift significantly — for example, if advertising competition in the relevant categories increases substantially — the threshold may need to be recalibrated upward to maintain the same hit rate. The weekly calibration cycle is designed to detect and propose corrections for this drift.
+**Threshold validity:**  
+The 0.72 MPI threshold has not been calibrated against real performance data. Once campaigns produce results, the weekly calibration cycle can propose corrections, both now and later if market conditions change. Until then, alerts should be treated as suggestions to review.
 
 **Automated campaign modifications:**  
 Playbooks that execute bid adjustments via the Google Ads or Meta APIs modify live campaign budgets and bidding strategies. An incorrectly configured playbook could apply large bid adjustments to high-spend campaigns. Operators should:
@@ -601,7 +604,7 @@ The competitive benefit accruing to the first entrant in a new market or opportu
 A process by which the outputs of a system are used to adjust the inputs of that system, allowing it to improve performance over time based on observed results.
 
 **Golden Record**  
-In this system: an actionable audience segment created when a topic cluster's MPI score exceeds the activation threshold. Carries a four-hour expiry and includes the audience proxy, MPI score, signal count, and recommended action.
+In this system: an actionable audience segment created when a topic cluster's MPI score exceeds the activation threshold. Expires one to eight hours after creation, depending on velocity, and includes the audience proxy, MPI score, signal count, and recommended action.
 
 **Hit Rate**  
 The proportion of activated audience segments (Golden Records) that produced campaigns achieving the minimum acceptable CTR threshold (1.5%). A hit rate of 67% means two-thirds of activations met the performance benchmark.
@@ -610,7 +613,7 @@ The proportion of activated audience segments (Golden Records) that produced cam
 Observable data indicating a consumer's or market's interest in or likelihood of taking a specific action. This system processes market-level intent signals derived from aggregate public discourse.
 
 **MPI (Market Pressure Index)**  
-This system's proprietary composite score (0.0–1.0) measuring the aggregate attention and momentum a topic cluster is generating, computed from weighted signal volume and sentiment.
+This system's proprietary composite score (0.0–1.0) measuring the aggregate attention and momentum a topic cluster is generating, computed from weighted signal volume, velocity and sentiment.
 
 **Noise**  
 In signal processing and data analysis: the portion of a data stream that does not contain meaningful information. In this system, signals classified as "noise" are published text that does not constitute a meaningful business signal despite mentioning a monitored topic.
@@ -656,4 +659,4 @@ The operational goal of executing a campaign response on the same calendar day t
 
 ---
 
-*This document describes the system as built. Every metric, threshold, and workflow described corresponds to specific, observable system behavior in the codebase. The 0.72 MPI threshold, the 1.5% CTR benchmark, the 4-hour Golden Record TTL, and the weekly calibration schedule are not aspirational targets — they are configured values in the production system.*
+*This document describes the system as built. The 0.72 MPI threshold, the 1.5% CTR benchmark, the one-to-eight-hour Golden Record lifetime and the weekly calibration schedule are configured values. They have not been validated with real campaigns.*
