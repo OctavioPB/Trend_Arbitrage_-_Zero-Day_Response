@@ -136,7 +136,7 @@ def calculate_mpi(
     mpi = (w_vol * volume_score) + (w_vel * velocity_score) + (w_sen * sentiment_score)
     mpi = min(max(mpi, 0.0), 1.0)
 
-    logger.info(
+    logger.debug(
         "MPI cluster=%r score=%.3f volume=%.3f velocity=%.3f sentiment=%.3f "
         "signals=%d weighted=%.1f baseline=%.1f",
         topic_cluster,

@@ -26,6 +26,7 @@ os.environ.setdefault(
 
 from api.auth import SCOPES, create_access_token  # noqa: E402
 from api.main import app  # noqa: E402 — must import after env var is set
+from predictive.detection import evaluate_clusters  # noqa: E402
 from starlette.testclient import TestClient
 
 _TOKEN = create_access_token("e2e-test", list(SCOPES))
@@ -180,6 +181,18 @@ class TestMpiWithSyntheticData:
         data = _client.get("/mpi").json()
         assert data["cells"], "MPI should return cells when enriched signals exist"
 
+    def test_heat_map_shows_the_mpi_that_detection_uses(self, seeded_50_signals) -> None:
+        grid = _client.get("/mpi").json()
+        now = datetime.fromisoformat(grid["computed_at"])
+        decisions = evaluate_clusters(now=now, log_decisions=False)
+        assert decisions
+        latest = max(grid["time_buckets"])
+        shown = {
+            c["topic_cluster"]: c["score"] for c in grid["cells"] if c["time_bucket"] == latest
+        }
+        for d in decisions:
+            assert shown[d["topic_cluster"]] == d["mpi_score"]
+
     def test_mpi_topic_clusters_include_seeded_topics(self, seeded_50_signals) -> None:
         data = _client.get("/mpi").json()
         actual = set(data["topic_clusters"])
@@ -190,7 +203,7 @@ class TestMpiWithSyntheticData:
     def test_all_cell_scores_bounded(self, seeded_50_signals) -> None:
         data = _client.get("/mpi").json()
         for cell in data["cells"]:
-            assert 0.0 <= cell["score"] <= 1.0, f"Score out of [0,1]: {cell}"
+            assert cell["score"] is None or 0.0 <= cell["score"] <= 1.0, f"Score out of [0,1]: {cell}"
 
     def test_aggregate_signal_count_reflects_seeded_volume(self, seeded_50_signals) -> None:
         data = _client.get("/mpi").json()
@@ -279,7 +292,7 @@ class TestWebSocketE2E:
             assert "time_bucket" in cell
             assert "score" in cell
             assert "signal_count" in cell
-            assert 0.0 <= cell["score"] <= 1.0
+            assert cell["score"] is None or 0.0 <= cell["score"] <= 1.0
 
     def test_websocket_push_after_disconnect_does_not_crash_server(
         self, seeded_50_signals

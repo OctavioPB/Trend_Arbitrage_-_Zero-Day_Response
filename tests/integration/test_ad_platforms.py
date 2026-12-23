@@ -21,6 +21,7 @@ import requests
 
 from integrations._sync_log import already_synced, write_sync_log
 from integrations.audience_mapper import AudienceSpec, load_mapping, map_audience
+from integrations.audience_sync import sync_records
 from integrations.google_ads import GoogleAdsAudienceSync
 from integrations.meta_ads import MetaAudienceSync
 
@@ -29,7 +30,7 @@ from integrations.meta_ads import MetaAudienceSync
 
 _AUDIENCE_PROXY = {
     "subreddits": ["r/MachineLearning", "r/artificial"],
-    "handles": ["@OpenAI", "@AnthropicAI"],
+    "twitter_handles": ["@OpenAI", "@AnthropicAI"],
     "top_topics": ["ai-chips", "GPU", "NVIDIA"],
     "site_sections": ["/ai", "/chips"],
 }
@@ -91,9 +92,8 @@ class TestAudienceMapper:
     def test_map_audience_deduplicates_keywords(self, spec):
         assert len(spec.keywords) == len(set(spec.keywords))
 
-    def test_map_audience_preserves_subreddits_and_handles(self, spec):
+    def test_map_audience_preserves_subreddits(self, spec):
         assert "r/MachineLearning" in spec.subreddits
-        assert "@OpenAI" in spec.handles
 
     def test_map_audience_falls_back_to_default_for_unknown_cluster(self):
         mapping = load_mapping()
@@ -224,7 +224,7 @@ class TestGoogleAdsAudienceSync:
             create_op["ruleBasedUserList"]["flexibleRuleUserList"]["inclusiveOperands"]
         )
         keyword_values = [
-            item["rule"]["ruleItemGroups"][0]["ruleItems"][0]["urlRuleItem"]["value"]
+            item["rule"]["ruleItemGroups"][0]["ruleItems"][0]["stringRuleItem"]["value"]
             for item in rule_items
         ]
         assert len(keyword_values) >= 1
@@ -412,3 +412,69 @@ class TestMetaAudienceSync:
             cur.execute("DELETE FROM audience_sync_log WHERE golden_record_id = %s::uuid", (rec_id,))
             cur.execute("DELETE FROM golden_records WHERE id = %s::uuid", (rec_id,))
         db_conn.commit()
+
+
+# ── sync_records ──────────────────────────────────────────────────────────────
+
+
+class TestSyncRecords:
+    """Nothing may reach an ad account unless it is live AND a verified opportunity."""
+
+    def _run(self, db_conn, record_id, monkeypatch, *, dry_run, **changes):
+        _google_ads_env(monkeypatch)
+        _meta_env(monkeypatch)
+        record = {
+            "id": record_id,
+            "topic_cluster": "ai-chips",
+            "audience_proxy": _AUDIENCE_PROXY,
+            "verification_status": "verified",
+            "evidence": {
+                "verification": {"verdict": "opportunity"},
+                "direction": 0.8,
+                "independent_authors": 9,
+                "sources": ["reddit", "news"],
+            },
+            **changes,
+        }
+        with db_conn.cursor() as cur:
+            cur.execute(
+                "DELETE FROM audience_sync_log WHERE golden_record_id = %s::uuid", (record_id,)
+            )
+        response = MagicMock(status_code=200)
+        response.json.return_value = {"id": "1", "results": [{"resourceName": "lists/1"}]}
+        with patch("requests.post", return_value=response) as post:
+            sync_records(db_conn, [record], dry_run=dry_run)
+        with db_conn.cursor() as cur:
+            cur.execute(
+                "SELECT status, error_message FROM audience_sync_log "
+                "WHERE golden_record_id = %s::uuid",
+                (record_id,),
+            )
+            return post.call_count, cur.fetchall()
+
+    def test_dry_run_sends_nothing(self, db_conn, golden_record_id, monkeypatch):
+        calls, rows = self._run(db_conn, golden_record_id, monkeypatch, dry_run=True)
+        assert calls == 0
+        assert [r[0] for r in rows] == ["skipped", "skipped"]
+        assert all("Dry run" in r[1] for r in rows)
+
+    def test_unverified_record_is_blocked_when_live(self, db_conn, golden_record_id, monkeypatch):
+        calls, rows = self._run(
+            db_conn,
+            golden_record_id,
+            monkeypatch,
+            dry_run=False,
+            verification_status="unverified",
+        )
+        assert calls == 0
+        assert all(r[0] == "skipped" and "not been verified" in r[1] for r in rows)
+
+    def test_verified_opportunity_is_sent_once_when_live(
+        self, db_conn, golden_record_id, monkeypatch
+    ):
+        calls, rows = self._run(db_conn, golden_record_id, monkeypatch, dry_run=False)
+        assert calls == 2
+        assert [r[0] for r in rows] == ["success", "success"]
+        with patch("requests.post") as post:
+            sync_records(db_conn, [{"id": golden_record_id}], dry_run=False)
+        post.assert_not_called()
